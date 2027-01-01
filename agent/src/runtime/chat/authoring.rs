@@ -131,8 +131,14 @@ pub(super) fn check_form(a: &Value) -> Result<()> {
     for k in ["capacity_source", "capacity_question"] {
         check(k, &m[k])?;
     }
-    for (i, r) in a["citations"].as_array().into_iter().flatten().enumerate() {
-        check(&format!("citations[{i}].source_ref"), &r["source_ref"])?;
+    for (field, list) in [
+        ("citations", &a["citations"]),
+        ("citations.add", &a["citations"]["add"]),
+        ("citations.replace", &a["citations"]["replace"]),
+    ] {
+        for (i, r) in list.as_array().into_iter().flatten().enumerate() {
+            check(&format!("{field}[{i}].source_ref"), &r["source_ref"])?;
+        }
     }
     Ok(())
 }

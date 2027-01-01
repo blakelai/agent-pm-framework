@@ -3,6 +3,33 @@
 //! to fall back to decision authority.
 use super::*;
 
+// Navigation is not a quantity. Preserve any authored label (including a
+// conflicting number); ignore only the destination and exact auto-labelled
+// paths from the packet. Do not change interpretation of frozen reviews.
+fn visible_claim(text: &str, is_path: impl Fn(&str) -> bool) -> String {
+    use pulldown_cmark::{Event, Parser, Tag, TagEnd};
+    let mut out = String::new();
+    let mut start = None;
+    for event in Parser::new(text) {
+        match event {
+            Event::Start(Tag::Link { .. } | Tag::Image { .. }) => start = Some(out.len()),
+            Event::End(TagEnd::Link | TagEnd::Image) => {
+                if let Some(at) = start.take()
+                    && is_path(&out[at..])
+                {
+                    out.truncate(at);
+                    out.push(' ');
+                }
+            }
+            Event::Text(t) | Event::Code(t) | Event::Html(t) | Event::InlineHtml(t) => {
+                out.push_str(&t)
+            }
+            _ => (),
+        }
+    }
+    out
+}
+
 enum Basis {
     Independent,
     Demand,
@@ -69,9 +96,18 @@ impl Packet {
     }
 
     fn basis(&self, unit: &Unit, a: &Assessment, ranges: &[[f64; 2]], applies: bool) -> Basis {
-        let ns = amounts(&unit.text)
+        let visible;
+        let claim = if self.authoring_version == Some(STANDARD_VERSION) && unit.text.contains('[') {
+            visible = visible_claim(&unit.text, |label| {
+                self.sources.iter().any(|s| s.path == label)
+            });
+            visible.as_str()
+        } else {
+            &unit.text
+        };
+        let ns = amounts(claim)
             .filter(|(i, n)| {
-                n.fract() != 0. || !unit.text[..*i].ends_with(|c: char| c.is_ascii_alphabetic())
+                n.fract() != 0. || !claim[..*i].ends_with(|c: char| c.is_ascii_alphabetic())
             })
             .map(|(_, n)| n)
             .collect::<Vec<_>>();
@@ -280,6 +316,15 @@ impl Packet {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn source_link_digits_are_not_quantities_but_authored_labels_are() {
+        let s = visible_claim(
+            r"情境 [01\_Sources\/A42\.md](../01_Sources/A42.md) [8.43 人日](../X18.md)",
+            |p| p == "01_Sources/A42.md",
+        );
+        assert_eq!(quantities(&s), vec![8.43]);
+    }
     #[test]
     fn independently_evidenced_endpoints_need_no_capacity() {
         let ranges = [[12., 18.], [8., 10.], [20., 28.]];

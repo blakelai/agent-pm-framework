@@ -126,7 +126,7 @@ fn check_objection(packet: &Packet, row: &Value) -> Result<()> {
     let line = obj["line"].as_u64().context("Invalid objection line")? as usize;
     let quote = passage("quote")?;
     ensure!(
-        calculations::input_line(proof, &src.path, line)
+        calculations::input_line(proof, &src.path, line, current)
             && packet
                 .eligible_ranges(i, &m)
                 .iter()

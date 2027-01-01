@@ -18,12 +18,24 @@ fn key(base: &str, row: &Value) -> String {
 }
 pub(super) fn project(w: &Workspace, meta: &Value, base: &str) -> Vec<Value> {
     let mut current = BTreeMap::new();
-    meta["evidence_ranges"].as_array().into_iter().flatten().map(|row|{
- let path=row["path"].as_str().unwrap_or_default();
- let digest=current.entry(path).or_insert_with(||w.read(path).ok().map(|s|hash(s.as_bytes())));
- let valid=digest.is_some() && row["sha256"].as_str()==digest.as_deref();
- json!({"citation_ref":key(base,row),"path":path,"start_line":row["start_line"],"end_line":row["end_line"],"current":valid})
- }).collect()
+    let mut result = Vec::new();
+    for row in meta["evidence_ranges"].as_array().into_iter().flatten() {
+        let path = row["path"].as_str().unwrap_or_default();
+        let observed = current.entry(path).or_insert_with(|| {
+            w.read(path)
+                .ok()
+                .map(|s| (hash(s.as_bytes()), s.lines().count() as u64))
+        });
+        let valid = observed.as_ref().is_some_and(|(digest, lines)| {
+            row["sha256"] == *digest
+                && row["start_line"]
+                    .as_u64()
+                    .zip(row["end_line"].as_u64())
+                    .is_some_and(|(first, last)| first > 0 && first <= last && last <= *lines)
+        });
+        result.push(json!({"citation_ref":key(base,row),"path":path,"start_line":row["start_line"],"end_line":row["end_line"],"current":valid}));
+    }
+    result
 }
 pub(super) fn patch<'a>(
     wire: &'a Value,

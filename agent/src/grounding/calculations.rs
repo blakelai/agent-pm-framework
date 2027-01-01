@@ -511,9 +511,9 @@ pub(crate) fn audit(w: &Workspace, m: &Value, body: &str) -> Result<()> {
     );
     Ok(())
 }
-pub(super) fn input_line(proof: &Value, path: &str, line: usize) -> bool {
+pub(super) fn input_line(proof: &Value, path: &str, line: usize, all_rows: bool) -> bool {
     let def = &proof["definition"];
-    if def["source"] == path {
+    if def["source"] == path && (!all_rows || path != PEOPLE || def["line"] == line) {
         return def["line"] == line;
     }
     let inputs = &proof["inputs"];
