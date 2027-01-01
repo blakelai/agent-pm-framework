@@ -384,10 +384,11 @@ pub(crate) fn prepare(w: &Workspace, p: &Packet, review: &Review) -> Result<Publ
                 .iter()
                 .filter_map(|edge| {
                     let id = edge["decision"]["id"].as_str()?;
-                    a.applies_decisions
-                        .iter()
-                        .any(|s| s == id)
-                        .then_some(&edge["decision"])
+                    let applied = match derivation.get("input_grants") {
+                        Some(grants) => grants.get(id).is_some(),
+                        None => a.applies_decisions.iter().any(|s| s == id),
+                    };
+                    applied.then_some(&edge["decision"])
                 })
                 .collect::<Vec<_>>();
             support

@@ -30,39 +30,43 @@ fn demand(ns: &[f64], ranges: &[[f64; 2]]) -> bool {
 }
 
 impl Packet {
+    // Only a verified Question carrying a captured input revision can
+    // participate in a settings grant. Other decisions retain their own
+    // impact and adoption, never the calculation's confirmation scope.
+    fn input_grants(&self) -> BTreeMap<String, String> {
+        self.resolved_answers
+            .iter()
+            .filter_map(|(path, answer)| {
+                let source = self
+                    .sources
+                    .iter()
+                    .find(|s| s.path == *path && s.sha256 == answer.question_sha256)?;
+                let (meta, _) = parse_note(&source.content).ok()?;
+                Some((
+                    answer.question_id.clone(),
+                    meta["allocation_input_sha256"].as_str()?.to_owned(),
+                ))
+            })
+            .collect()
+    }
+
     pub(crate) fn bind_planning_revision(&mut self, w: &Workspace, m: &Value) {
-        if editable(m) && !self.resolved_answers.is_empty() {
+        if editable(m) && !self.input_grants().is_empty() {
             self.planning_revision = snapshot(w);
         }
     }
 
-    fn check_jurisdiction(&self, a: &Assessment) -> Result<()> {
-        for id in &a.applies_decisions {
-            let path = self
-                .resolved_answers
-                .iter()
-                .find(|(_, v)| v.question_id == *id)
-                .context("missing decision")?
-                .0;
-            let q = self
-                .sources
-                .iter()
-                .find(|s| s.path == *path)
-                .context("missing calculation Question")?;
-            let (metadata, _) = parse_note(&q.content)?;
-            let revision = self
-                .planning_revision
-                .as_deref()
-                .context("missing current Project / People / Planning revision")?;
+    fn check_jurisdiction(&self, grants: &BTreeMap<String, String>) -> Result<()> {
+        for (id, input) in grants {
             ensure!(
-                metadata["allocation_input_sha256"] == revision,
+                self.planning_revision.as_ref() == Some(input),
                 "decision {id} does not confirm this input revision. Use a scenario or confirm current premises"
             );
         }
         Ok(())
     }
 
-    fn basis(&self, unit: &Unit, a: &Assessment, ranges: &[[f64; 2]]) -> Basis {
+    fn basis(&self, unit: &Unit, a: &Assessment, ranges: &[[f64; 2]], applies: bool) -> Basis {
         let ns = amounts(&unit.text)
             .filter(|(i, n)| {
                 n.fract() != 0. || !unit.text[..*i].ends_with(|c: char| c.is_ascii_alphabetic())
@@ -74,7 +78,7 @@ impl Packet {
         }
         let is_input = |path: &str| matches!(path, PEOPLE | PLANNING);
         let settings = a.evidence.iter().any(|e| is_input(&e.path));
-        let applies = !a.applies_decisions.is_empty();
+
         // A published decision is a grant within its own scope. It cannot be
         // the numeric source for a nominal calculation. Demand instead has
         // direct original intervals, even when accompanied by People context.
@@ -121,11 +125,12 @@ impl Packet {
         unit: &Unit,
         a: &Assessment,
         ranges: &[[f64; 2]],
+        grants: &BTreeMap<String, String>,
     ) -> Result<Value> {
         let calc = allocation.with_context(|| {
             format!("read and cite {PEOPLE} project rows, {PLANNING} canonical formula and {PROJECT} before using allocation outputs")
         })?;
-        if !a.applies_decisions.is_empty() {
+        if !grants.is_empty() {
             ensure!(
                 calc.data["input_sha256"].as_str() == self.planning_revision.as_deref(),
                 "allocation inputs differ from the current project revision"
@@ -146,6 +151,7 @@ impl Packet {
         data.as_object_mut()
             .unwrap()
             .retain(|k, _| k != "units" && k != "comparisons");
+        data["input_grants"] = json!(grants);
         data["unit_id"] = json!(unit.id);
         data["line"] = json!(binding.line);
         data["checked_outputs"] = json!(checked);
@@ -171,7 +177,9 @@ impl Packet {
             .find(|u| u.id == a.unit_id)
             .context("Missing allocation unit")?;
         let ranges = demand_ranges(self, &a.evidence);
-        let basis = self.basis(unit, a, &ranges);
+        let mut grants = self.input_grants();
+        grants.retain(|id, _| a.applies_decisions.contains(id));
+        let basis = self.basis(unit, a, &ranges, !grants.is_empty());
         // Bind the grant even if the author omitted every calculation input.
         // A qualitative choice grounded in the settings is also revision-bound.
         if matches!(basis, Basis::Allocation | Basis::Comparison)
@@ -179,13 +187,13 @@ impl Packet {
                 .iter()
                 .any(|e| matches!(e.path.as_str(), PEOPLE | PLANNING))
         {
-            self.check_jurisdiction(a)
+            self.check_jurisdiction(&grants)
                 .map_err(|e| anyhow::anyhow!("Allocation unit {}: {e}", unit.id))?;
         }
         match basis {
             Basis::Independent | Basis::Demand => Ok(None),
             Basis::Allocation | Basis::Comparison => self
-                .resolve_allocation(allocation, unit, a, &ranges)
+                .resolve_allocation(allocation, unit, a, &ranges, &grants)
                 .map(Some)
                 .map_err(|e| anyhow::anyhow!("Allocation unit {}: {e}", unit.id)),
         }
