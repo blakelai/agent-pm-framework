@@ -93,7 +93,7 @@ impl Packet {
         }
         // A numerical business decision can stand on its own verified
         // conclusion. It cannot supply a person-day calculation.
-        if self.authoring_version == Some(STANDARD_VERSION)
+        if matches!(self.authoring_version, Some(10 | STANDARD_VERSION))
             && !applies
             && !units::has_measure(&unit.text)
             && a.evidence.iter().any(|e| {
@@ -180,7 +180,7 @@ impl Packet {
         allocation: Option<&Allocation>,
         a: &Assessment,
     ) -> Result<Option<Value>> {
-        if !matches!(self.authoring_version, Some(9 | STANDARD_VERSION)) {
+        if !matches!(self.authoring_version, Some(9 | 10 | STANDARD_VERSION)) {
             return self.historical_units(allocation, a);
         }
         if a.classification != Classification::Supported
@@ -199,7 +199,7 @@ impl Packet {
         let basis = self.basis(unit, a, &ranges, !grants.is_empty());
         // Bind the grant even if the author omitted every calculation input.
         // A qualitative choice grounded in the settings is also revision-bound.
-        if self.authoring_version == Some(STANDARD_VERSION)
+        if matches!(self.authoring_version, Some(10 | STANDARD_VERSION))
             || matches!(basis, Basis::Allocation | Basis::Comparison)
             || a.evidence
                 .iter()

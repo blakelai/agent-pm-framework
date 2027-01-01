@@ -2,6 +2,46 @@
 mod tool_guidance;
 use super::author_guidance::{configure_chat, instructions};
 use super::*;
+fn call(index: usize, id: &str, name: &str, mut args: Value) -> Value {
+    // Current document fixtures express outcomes in the durable review vocabulary.
+    // Raw numeric packets, including negative controls, go to the wire as given.
+    if name == "submit_grounding_review" && args["checked_sources"][0].is_string() {
+        args = super::review_wire(args);
+        let findings = args.as_object_mut().unwrap().remove("findings").unwrap();
+        let mut units = args.as_object_mut().unwrap().remove("assessments").unwrap();
+        for row in units.as_array_mut().unwrap() {
+            let o = row.as_object_mut().unwrap();
+            let mut status = o.remove("classification").unwrap();
+            let mut reason = o.remove("rationale").unwrap();
+            if status == "unsupported" {
+                let issue = findings
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .find(|f| f["unit_id"] == o["unit_id"])
+                    .unwrap();
+                status = issue["action"].clone();
+                reason = issue["reason"].clone();
+            }
+            o.insert("status".into(), status);
+            o.insert("reason".into(), reason);
+        }
+        assert_eq!(
+            findings.as_array().unwrap().len(),
+            units
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter(|r| matches!(
+                    r["status"].as_str(),
+                    Some("revision_required" | "decision_required")
+                ))
+                .count()
+        );
+        args["units"] = units;
+    }
+    super::call(index, id, name, args)
+}
 fn respond(w: &Workspace, id: &str, response: Value) -> tokio::process::Command {
     let session: Session = store::Store::open(&w.path(".pm-agent/runtime.sqlite3").unwrap())
         .unwrap()
@@ -430,7 +470,22 @@ async fn ordinary_chat_ranges_review_and_unchanged() {
                     packet["sources"][0]["eligible_ranges"],
                     json!([[pin["start_line"], pin["end_line"]]])
                 );
-                assert!(req.to_string().contains("document_v2"));
+                assert_eq!(packet["contract"], "document_v3");
+                let tool = &req["tools"][0];
+                let params = &tool.get("function").unwrap_or(tool)["parameters"];
+                let properties = &params["properties"];
+                assert_eq!(properties.as_object().unwrap().len(), 2);
+                assert_eq!(
+                    properties["units"]["items"]["properties"]["status"]["enum"],
+                    json!([
+                        "supported",
+                        "structural",
+                        "unknown",
+                        "revision_required",
+                        "decision_required"
+                    ])
+                );
+                assert!(properties.get("checked_sources").is_some());
                 assert!(req["tools"].to_string().contains("decision_required"));
                 assert!(!req["tools"].to_string().contains("\"decision\""));
                 let wire = req.to_string();
@@ -1708,6 +1763,38 @@ async fn ordinary_chat_split_adoption_is_per_declared_target() {
                     .await
                     .unwrap();
                 let context = instructions(requests.lock().unwrap().last().unwrap()).to_owned();
+                assert!(context.contains("Check dependent cases separately"));
+                assert!(context.contains("Respect deferral and decline"));
+                {
+                    let requests = requests.lock().unwrap();
+                    let pending = requests
+                        .iter()
+                        .rev()
+                        .find(|r| r["tools"].to_string().contains("submit_grounding_review"))
+                        .unwrap();
+                    let tool = &pending["tools"][0];
+                    let row = &tool.get("function").unwrap_or(tool)["parameters"]["properties"]["units"]
+                        ["items"];
+                    let applies = &row["properties"]["applies_decisions"];
+                    if protocol == Protocol::Responses {
+                        assert_eq!(tool["strict"], true);
+                        assert!(
+                            row["required"]
+                                .as_array()
+                                .unwrap()
+                                .contains(&json!("applies_decisions"))
+                        );
+                        assert_eq!(applies["anyOf"][1]["type"], "null");
+                    } else {
+                        assert_eq!(applies["type"], "array");
+                        assert!(
+                            !row["required"]
+                                .as_array()
+                                .unwrap()
+                                .contains(&json!("applies_decisions"))
+                        );
+                    }
+                }
                 assert!(context.contains("held") && context.contains("Automatic waitlist?"));
                 assert!(
                     context.contains("reflected") && context.contains("published_pending_adoption")
@@ -3326,6 +3413,12 @@ async fn ordinary_chat_brd_separates_open_choices_from_unsupported_decisions() {
             }
             let wire = requests.lock().unwrap();
             let reviewer = instructions(&wire[3]);
+            let handoff = include_str!("../../../90_Agent/Evidence-and-Clarification-Policy.md")
+                .lines()
+                .find(|l| l.starts_with("Before dependent work"))
+                .unwrap();
+            assert!(instructions(&wire[0]).contains(handoff));
+            assert!(instructions(&wire[0]).contains("Use ask_clarification for material choices"));
             assert!(reviewer.contains("Do not require an answer just to record an open choice"));
             for line in include_str!("../../resources/prompts/document-standard.md").lines() {
                 for req in wire
@@ -3353,12 +3446,12 @@ async fn ordinary_chat_brd_separates_open_choices_from_unsupported_decisions() {
                 packet.authoring_sha256,
                 Some(workspace::hash(selected.as_bytes()))
             );
-            assert_eq!(packet.authoring_version, Some(10));
+            assert_eq!(packet.authoring_version, Some(11));
             let mut stale = packet.clone();
             stale.authoring_version = Some(2);
             assert!(stale.fingerprint().is_err());
             let policy = packet.policy();
-            assert!(policy.contains("Document Authoring Standard v10"));
+            assert!(policy.contains("Document Authoring Standard v11"));
             server.abort();
         }
     }
@@ -5272,5 +5365,102 @@ async fn capacity_confirmation_is_an_explicit_revision_bound_choice() {
             }
             server.abort()
         }
+    }
+}
+
+#[tokio::test]
+async fn native_review_has_one_status_per_unit_and_preserves_both_actions() {
+    for protocol in [Protocol::Responses, Protocol::ChatCompletions] {
+        let (_dir, w) = fixture();
+        let old = grounding_args(&w, "Use a timeout of 9 days.\nDeploy to all sites.");
+        let path = old["path"].as_str().unwrap();
+        let src = old["citations"][0]["path"].as_str().unwrap();
+        let (url, q, requests, server) = server(vec![]).await;
+        configure_chat(&w, url, &protocol);
+        let store = store::Store::open(&w.path(".pm-agent/runtime.sqlite3").unwrap()).unwrap();
+        let submit = |o: std::process::Output| {
+            assert!(o.status.success(), "{o:?}");
+            serde_json::from_slice::<Value>(
+                o.stdout
+                    .trim_ascii()
+                    .rsplit(|b| *b == b'\n')
+                    .next()
+                    .unwrap(),
+            )
+            .unwrap()["submission"]
+                .clone()
+        };
+        let read = submit(
+            json_chat(&w)
+                .args([
+                    "--submit",
+                    &json!({"name":"read","arguments":{"target":src}}).to_string(),
+                ])
+                .output()
+                .await
+                .unwrap(),
+        );
+        let id = store.sessions().unwrap()[0].0.clone();
+        let request=json!({"name":"write_draft","arguments":{"target":path,"content":old["content"],"base_ref":null,"citations":[{"source_ref":read["source_ref"],"start_line":1,"end_line":1}]}}).to_string();
+        let both = json!({"checked_sources":[1],"units":[
+          {"unit_id":1,"status":"structural","reason":"Heading only.","evidence":[]},
+          {"unit_id":2,"status":"revision_required","reason":"Use an evidenced duration from 1 through 7.","evidence":[{"source_id":1,"start_line":1,"end_line":1}]},
+          {"unit_id":3,"status":"decision_required","reason":"Confirm the pilot boundary before promising rollout.","evidence":[]}
+        ]});
+        for mode in [
+            "old",
+            "duplicate",
+            "structural",
+            "unknown",
+            "null",
+            "foreign",
+            "mixed",
+        ] {
+            let mut wire = both.clone();
+            match mode {
+                "old" => {
+                    wire = json!({"checked_sources":[1],"assessments":[{"unit_id":2,"classification":"supported","rationale":"Claims support.","evidence":[]}],"findings":[{"unit_id":2,"action":"revision_required","reason":"Conflicting verdict."}]})
+                }
+                "duplicate" => wire["units"][2]["unit_id"] = json!(2),
+                "structural" | "unknown" => wire["units"][1]["status"] = json!(mode),
+                "null" => wire["units"][1]["reason"] = Value::Null,
+                "foreign" => wire["checked_sources"] = json!([2]),
+                "mixed" => {}
+                _ => unreachable!(),
+            }
+            q.lock().unwrap().push_back(fixture_reply(
+                &protocol,
+                "",
+                vec![call(0, "unit", "submit_grounding_review", wire)],
+            ));
+            let result = submit(
+                json_chat(&w)
+                    .args(["--session", &id, "--submit", &request])
+                    .output()
+                    .await
+                    .unwrap(),
+            );
+            assert_eq!(result["outcome"], "not_applied", "{mode} {result}");
+            assert!(w.read(path).is_err());
+            if mode == "mixed" {
+                assert_eq!(result["review"], "needs_clarification", "{result}");
+                assert_eq!(result["findings"].as_array().unwrap().len(), 2);
+                for (f, u) in result["findings"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .zip(&both["units"].as_array().unwrap()[1..])
+                {
+                    assert_eq!(f["action"], u["status"]);
+                    assert_eq!(f["reason"], u["reason"]);
+                    assert_eq!(f["unit_id"], u["unit_id"]);
+                }
+            } else {
+                assert_eq!(result["code"], "review_failed", "{mode} {result}");
+                assert!(result.get("review").is_none());
+            }
+        }
+        assert_eq!(requests.lock().unwrap().len(), 7);
+        server.abort();
     }
 }

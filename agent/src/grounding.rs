@@ -1746,7 +1746,7 @@ impl Packet {
     }
 
     fn render_policy(&self, text: &PolicyText) -> String {
-        if self.contract == Contract::DocumentV2 {
+        if self.contract.document() {
             return document::policy(self);
         }
         let metadata = parse_note(&self.candidate).ok().map(|(m, _)| m);
@@ -1810,7 +1810,7 @@ impl Packet {
             .map(|b| b.question_id)
             .collect();
         if !decisions.is_empty() {
-            schema.parameters["properties"]["assessments"]["items"]["properties"]["applies_decisions"] = json!({
+            schema.parameters["properties"][self.contract.rows()]["items"]["properties"]["applies_decisions"] = json!({
                 "description":self.frozen_standard().map_or(tool_text!(review.applies_decisions),|f|f.adoption.as_str()),
                 "type":"array","uniqueItems":true,"maxItems":64,"items":{"type":"string","enum":decisions}
             });
@@ -1825,6 +1825,9 @@ impl Packet {
             return frozen.schema.clone();
         }
         let mut schema = spec();
+        if self.contract == Contract::DocumentV3 {
+            return document::unit_schema(schema);
+        }
         if self.contract == Contract::DocumentV2 {
             return document::schema(schema);
         }
@@ -1916,7 +1919,7 @@ impl Packet {
             .enumerate()
         {
             source["source_id"] = json!(i + 1);
-            if self.contract == Contract::DocumentV2 {
+            if self.contract.document() {
                 source["eligible_ranges"] = json!(self.eligible_ranges(i, &meta));
             }
             source.as_object_mut().unwrap().remove("content");
@@ -1958,10 +1961,15 @@ impl Packet {
         }
         if self.partial_line.is_some() {
             let (heading, expected, pending, source, line) = self.risk_suffix()?;
+            let outcome = if self.contract == Contract::DocumentV3 {
+                "status"
+            } else {
+                "classification"
+            };
             packet["risk_supplement"] = json!([
-                {"unit_id":heading.id,"classification":"structural","evidence":[]},
-                {"unit_id":expected.id,"classification":"supported","evidence":[{"source_id":source,"start_line":line,"end_line":line}]},
-                {"unit_id":pending.id,"classification":"unknown","evidence":[]}
+                {"unit_id":heading.id,(outcome):"structural","evidence":[]},
+                {"unit_id":expected.id,(outcome):"supported","evidence":[{"source_id":source,"start_line":line,"end_line":line}]},
+                {"unit_id":pending.id,(outcome):"unknown","evidence":[]}
             ]);
         }
         Ok(packet)
@@ -1982,7 +1990,7 @@ impl Packet {
     // Recognition and replay share one registry. Policies predating reviewed
     // ACs cannot authenticate a packet containing those bindings.
     fn previous_policy(&self, digest: &str) -> Result<Option<historical::Family>> {
-        if self.contract == Contract::DocumentV2 {
+        if self.contract.document() {
             return Ok(None);
         }
         use historical::Family::*;
@@ -2013,7 +2021,7 @@ impl Packet {
     }
 
     fn digest_with(&self, text: &PolicyText) -> Result<String> {
-        if self.contract == Contract::DocumentV2 {
+        if self.contract.document() {
             self.verify_standard()?;
             let spec = self.spec();
             return Ok(hash(&serde_json::to_vec(
@@ -2368,7 +2376,7 @@ fn decode_sources(
             let rows = &offsets[n - 1];
             let invalid = start == 0 || end > rows.len();
             if let Some(pins) = meta.get("evidence_ranges") {
-                let allowed = if packet.contract == Contract::DocumentV2 {
+                let allowed = if packet.contract.document() {
                     packet
                         .eligible_ranges(n - 1, &meta)
                         .iter()
@@ -2897,7 +2905,7 @@ fn check_review(packet: &Packet, mut value: Value, policy: Interpretation) -> Re
     // request. Never spend that allowance on an independently unpinned span.
     // Completed history verifies the first failure under its original rules.
     if !outside.is_empty()
-        && (packet.contract == Contract::DocumentV2
+        && (packet.contract.document()
             || policy == Interpretation::RepairProbe
             || policy == Interpretation::Current && result.as_ref().is_err_and(repairable))
     {
@@ -2960,7 +2968,7 @@ fn check_decoded(
     {
         if matches!(
             packet.authoring_version,
-            Some(5 | 6 | 7 | 8 | 9 | STANDARD_VERSION)
+            Some(5 | 6 | 7 | 8 | 9 | 10 | STANDARD_VERSION)
         ) {
             test_design::check_coverage(packet, &metadata, &review.assessments)?;
         } else if provisional {
@@ -3267,18 +3275,19 @@ fn check_decoded(
                 // Defer this contract error until all other checks have run.
                 // A rejected review is never evidence. Keep its actionable findings
                 // even if another unit also needs a corrected allocation proof.
-                let calculated =
-                    if matches!(packet.authoring_version, Some(8 | 9 | STANDARD_VERSION))
-                        && !matches!(review.decision, Decision::Supported)
-                    {
-                        allocation
-                            .as_ref()
-                            .is_some_and(|c| c.cited(&assessment.evidence))
-                    } else {
-                        packet
-                            .calculation(allocation.as_ref(), assessment)?
-                            .is_some()
-                    };
+                let calculated = if matches!(
+                    packet.authoring_version,
+                    Some(8 | 9 | 10 | STANDARD_VERSION)
+                ) && !matches!(review.decision, Decision::Supported)
+                {
+                    allocation
+                        .as_ref()
+                        .is_some_and(|c| c.cited(&assessment.evidence))
+                } else {
+                    packet
+                        .calculation(allocation.as_ref(), assessment)?
+                        .is_some()
+                };
                 if !calculated
                     && standalone
                     && packet.partial_line.is_some()
@@ -3297,7 +3306,7 @@ fn check_decoded(
                 }
                 let independent = assessment.evidence.iter().any(|e| {
                     let eligible = match packet.authoring_version {
-                        Some(5 | 6 | 7 | 8 | 9 | STANDARD_VERSION) => {
+                        Some(5 | 6 | 7 | 8 | 9 | 10 | STANDARD_VERSION) => {
                             crate::claims::eligible(packet, assessment.unit_id, e)
                                 || packet.original_quote(e)
                                 || packet.authoring_version == Some(6)
@@ -3386,7 +3395,7 @@ fn check_decoded(
         ),
         Decision::NeedsClarification | Decision::ReviseDraft => {
             let fields_valid = match review.decision {
-                _ if packet.contract == Contract::DocumentV2 => {
+                _ if packet.contract.document() => {
                     review.question.is_empty() && review.body.is_empty()
                 }
                 Decision::ReviseDraft => review.question.is_empty() && review.body.is_empty(),
@@ -3476,7 +3485,7 @@ fn check_decoded(
     // All authority and exact-range predicates have run on the original
     // spans. Canonicalize the audit record for every disposition.
     coalesce(packet, &mut review, &metadata);
-    if packet.contract == Contract::DocumentV2 && !review.findings.is_empty() {
+    if packet.contract.document() && !review.findings.is_empty() {
         return Ok(review);
     }
     // A concrete, material question takes precedence over a revision label.

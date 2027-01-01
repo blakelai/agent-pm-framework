@@ -20,18 +20,18 @@ The runtime follows versioned `sources` links through upstream documents to thei
 
 ## Review vocabulary
 
-Ordinary Chat sends `document_v2`. Inspect every source and return its numeric ID in `checked_sources`. For each unit give a classification, rationale and evidence array. Cite only within one `eligible_ranges` interval at a time. A missing interval means context only. The response has three fields, `checked_sources`, `assessments` and `findings`. The runtime derives the recorded decision.
+Ordinary Chat and native document submission send `document_v3`. Use `checked_sources` for every numeric source ID exactly once. Return every unit once in `units`, with `unit_id`, `status`, `reason` and `evidence`. Cite only within one `eligible_ranges` interval at a time. A missing interval means context only. Only a supported unit implementing an applicable published conclusion may list its Question in `applies_decisions`. Use null for an inapplicable optional field when strict transport requires it.
 
 The Author supplies `write_draft.citations` using pinned paths or a `source_ref` from a read. The Reviewer receives numbered sources and cites physical line ranges in `evidence`. The application extracts and records the quotations. Check every supplied source, every nonempty Markdown body line and each additional package unit. Frontmatter stays visible for review and separate draft checks.
 
 | Field | Values and meaning |
 |---|---|
-| Assessment `classification` | `supported` covers every claim with independent evidence. `unknown` explicitly leaves a premise open. `structural` carries no assertion. `unsupported` marks a defect requiring a finding, including a removable claim. |
-| Finding `action` | `revision_required` for a correctable claim. `decision_required` for a material choice needed now. Include the unit ID and reason. |
+| Unit `status` | `supported` covers each assertion with eligible evidence. `unknown` leaves a premise open. `structural` carries no assertion. The latter two require empty evidence. |
+| Issue `status` | `revision_required` for a correctable claim. `decision_required` for a material choice needed now. Include the unit ID and reason. |
 | Derived decision | No defects yields `supported`. Corrections alone yield `revise_draft`. Any required material choice yields `needs_clarification`. |
 | Other recorded outcomes | `invalid_response` records a failed response contract. `provider_failure` and `cancelled` track request failure and cancellation. None supplies a semantic verdict. |
 
-Every unresolved unit needs at least one finding. Each finding refers to exactly one such unit. The application attaches the candidate line. A verified answer is Published. Adoption pending continues until a current reviewed draft shows application of the decision (Reflected). Held Questions remain open. Continue independent work within those limits. Only actual confirmation satisfies a confirmation gate.
+An issue uses its status as the required action. Explain the repair or the material choice and its consequence in the reason. The application attaches the exact candidate line and retains both types of issues. Completed v2 responses keep their original separate assessment and finding arrays for replay. A verified answer is Published. Adoption pending continues until a current reviewed draft shows application of the decision (Reflected). Held Questions remain open. Continue independent work within those limits. Only actual confirmation satisfies a confirmation gate.
 
 In ordinary Chat, a new or revised BRD can retain a scoped Question explicitly deferred or retained through an unresolved-only proposal. Cite its current read alongside original evidence. Put the exact open question or verified remainder on a separate unresolved line outside a visible wiki link to its exact Question path. The reviewer must classify that unit as `unknown` with empty evidence and no applied decision. Omit `pending_decisions` from author input. The application derives the pending pins and reports partial readiness.
 

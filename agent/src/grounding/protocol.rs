@@ -42,7 +42,7 @@ fn malformed_endpoints(
     let mut probe = original.clone();
     let mut bad = Vec::new();
     for (i, a) in probe
-        .get_mut("assessments")?
+        .get_mut(packet.contract.rows())?
         .as_array_mut()?
         .iter_mut()
         .enumerate()
@@ -68,11 +68,9 @@ fn malformed_endpoints(
     for &(i, j, key) in &bad {
         // Zero is never a valid physical row. Include the failing field and
         // gather all other bad ranges using the same digest and bounds checks.
-        probe["assessments"][i]["evidence"][j][key] = json!(0);
+        probe[packet.contract.rows()][i]["evidence"][j][key] = json!(0);
     }
-    if packet.contract == Contract::DocumentV2 {
-        document::disposition(&mut probe).ok()?;
-    }
+    packet.contract.normalize(&mut probe).ok()?;
     let err = decode_sources(packet, &mut probe, &mut vec![]).err()?;
     let detail = format!(
         "Malformed endpoints (assessment index, evidence index, field) {bad:?}. Zero marks an invalid endpoint. {err}"
@@ -94,7 +92,14 @@ pub(super) fn diagnose(
         return Some(error);
     }
     let meta = parse_note(&packet.candidate).ok()?.0;
-    if (if packet.contract == Contract::DocumentV2 {
+    if (if packet.contract == Contract::DocumentV3 {
+        view["units"].as_array()?.iter().any(|u| {
+            !matches!(
+                u["status"].as_str(),
+                Some("supported" | "structural" | "unknown")
+            )
+        })
+    } else if packet.contract == Contract::DocumentV2 {
         !view["findings"].as_array().is_some_and(Vec::is_empty)
     } else {
         view["decision"] != "supported"
@@ -114,14 +119,26 @@ pub(super) fn diagnose(
         let index: usize = error
             .instance_path
             .to_string()
-            .strip_prefix("/assessments/")?
+            .strip_prefix(&format!("/{}/", packet.contract.rows()))?
             .parse()
             .ok()?;
         defects.push((index, unexpected));
     }
     let mut indices = Vec::new();
     for (index, fields) in defects {
-        let item = view["assessments"].get_mut(index)?.as_object_mut()?;
+        if packet.contract == Contract::DocumentV3
+            && fields.iter().any(|k| {
+                matches!(
+                    k.as_str(),
+                    "finding" | "findings" | "action" | "classification" | "decision"
+                )
+            })
+        {
+            return None;
+        }
+        let item = view[packet.contract.rows()]
+            .get_mut(index)?
+            .as_object_mut()?;
         for field in fields {
             item.remove(&field)?;
         }
@@ -550,7 +567,14 @@ impl Observation {
                 && self.contract_repair == self.repair_marker(&error, replay),
             "Saved review is ineligible for repair: {error}"
         );
-        let mut feedback = error.to_string();
+        let mut feedback = match error.downcast_ref::<ContractConflict>() {
+            Some(ContractConflict::RiskShape(rows)) if packet.contract == Contract::DocumentV3 => {
+                format!(
+                    "{rows:?}. Match risk_supplement status and evidence for supported content. Give independent reasons. For a substantive defect use revision_required or decision_required on that unit."
+                )
+            }
+            _ => error.to_string(),
+        };
         if matches!(
             error.downcast_ref::<ContractConflict>(),
             Some(ContractConflict::DecisionLines(_))
@@ -560,7 +584,7 @@ impl Observation {
             let original: Value = serde_json::from_str(&calls[0].arguments)?;
             let bodies = packet.decision_bodies();
             let mut rows = Vec::new();
-            for unit in original["assessments"]
+            for unit in original[packet.contract.rows()]
                 .as_array()
                 .context("Missing assessments")?
             {

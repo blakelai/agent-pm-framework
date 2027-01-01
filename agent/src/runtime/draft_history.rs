@@ -356,9 +356,7 @@ impl Session {
                 continue;
             };
             for (path, review) in saves {
-                if review.packet.contract != grounding::Contract::DocumentV2
-                    || review.packet.plan_holds.is_empty()
-                {
+                if !review.packet.contract.document() || review.packet.plan_holds.is_empty() {
                     continue;
                 }
                 let Some(current) = records

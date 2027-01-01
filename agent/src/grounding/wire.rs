@@ -100,10 +100,7 @@ impl WireFormat {
             omit_optional_nulls(&canonical, value);
             tools::validate_arguments(&canonical, value)?;
         }
-        if packet.contract == Contract::DocumentV2 {
-            document::disposition(value)?;
-        }
-        Ok(())
+        packet.contract.normalize(value)
     }
 }
 

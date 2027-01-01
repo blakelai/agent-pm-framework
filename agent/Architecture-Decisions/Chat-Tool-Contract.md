@@ -54,7 +54,7 @@ Preflight type properties, lineage and AC-first TC mapping. Apply scoped policy 
 
 For BRD creation and revision, scoped review can preserve an explicit session deferral, a captured answer explicitly retained by an unresolved-only proposal, or the open remainder of a verified split. Require original support and an independently reviewed unknown unit linked to each current pinned Question. Derive `pending_decisions` at save. Report `PENDING_DECISIONS` as partial readiness. Audit broken BRD pins as errors. An open dependency grants no approval and cannot support dependent assertions. See [Grounding](../Grounding.md) for the line contract.
 
-The isolated [document review contract](Document-Lifecycle-and-Validation.md#document-review-v2) returns actions against individual lines. A rejected candidate with `revision_required` needs correction or additional cited evidence. A `decision_required` finding identifies a choice. The author can ask or preserve uncertainty and continue independent work. Neither action creates a Question or publishes a decision.
+The isolated [document review contract](Document-Lifecycle-and-Validation.md#document-review-v3) receives one status per unit and returns every required action against the corresponding line. An issue identifies a correction or a material decision. Check both even when a decision takes priority. A rejected candidate with `revision_required` needs correction or additional cited evidence. A `decision_required` finding identifies a choice. The author can ask or preserve uncertainty and continue independent work. Neither action creates a Question or publishes a decision.
 
 ### ask_clarification
 

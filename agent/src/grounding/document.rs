@@ -1,4 +1,4 @@
-//! Document review v2. Retain explicit source inspection, derive the disposition
+//! Document review. Retain explicit source inspection, derive the disposition
 //! from unit findings and use the same bounds for display and authorization.
 use super::*;
 
@@ -8,8 +8,20 @@ pub enum Contract {
     #[default]
     Original,
     DocumentV2,
+    DocumentV3,
 }
 impl Contract {
+    pub(crate) fn document(self) -> bool {
+        !self.original()
+    }
+    pub(super) fn rows(self) -> &'static str {
+        if self == Self::DocumentV3 {
+            "units"
+        } else {
+            "assessments"
+        }
+    }
+
     pub(super) fn original(&self) -> bool {
         *self == Self::Original
     }
@@ -52,7 +64,14 @@ fn v2() -> &'static Frozen {
     &V2
 }
 
-pub(crate) const STANDARD_VERSION: u8 = 10;
+pub(crate) const STANDARD_VERSION: u8 = 11;
+fn v10() -> &'static Frozen {
+    static V10: std::sync::LazyLock<Frozen> = std::sync::LazyLock::new(|| Frozen {
+        standard: include_str!("../../resources/prompts/reviewer/document-standard-v10.md").into(),
+        ..v9().clone()
+    });
+    &V10
+}
 fn v9() -> &'static Frozen {
     static V9: std::sync::LazyLock<Frozen> = std::sync::LazyLock::new(|| Frozen {
         standard: include_str!("../../resources/prompts/reviewer/document-standard-v9.md").into(),
@@ -103,6 +122,11 @@ fn v4() -> &'static Frozen {
 pub(crate) fn reusable_policy(version: u8, digest: &str, meta: &Value) -> bool {
     if version == STANDARD_VERSION {
         return current_standard(meta) == digest;
+    }
+    // v11 changes how a verdict is submitted. Verified v10 support
+    // remains valid under its original rule set, including for plans.
+    if version == 10 {
+        return hash(standard(&v10().standard, meta).as_bytes()) == digest;
     }
     if matches!(meta["type"].as_str(), Some("plan" | "delivery_plan")) {
         return false;
@@ -170,6 +194,7 @@ impl Packet {
             (Contract::DocumentV2, Some(7), _) => Some(v7()),
             (Contract::DocumentV2, Some(8), _) => Some(v8()),
             (Contract::DocumentV2, Some(9), _) => Some(v9()),
+            (Contract::DocumentV2, Some(10), _) => Some(v10()),
             _ => None,
         }
     }
@@ -177,8 +202,8 @@ impl Packet {
     pub(super) fn verify_standard(&self) -> Result<()> {
         let text = match (self.frozen_standard(), self.authoring_version) {
             (Some(snapshot), _) => snapshot.standard.as_str(),
-            (None, None) => return Ok(()),
-            (None, Some(STANDARD_VERSION)) => STANDARD,
+            (None, None) if self.contract != Contract::DocumentV3 => return Ok(()),
+            (None, Some(STANDARD_VERSION)) if self.contract == Contract::DocumentV3 => STANDARD,
             _ => anyhow::bail!("Unknown Document Authoring Standard"),
         };
         let (meta, _) = parse_note(&self.candidate)?;
@@ -191,7 +216,7 @@ impl Packet {
 
     pub(crate) fn bind_standard(&mut self) -> Result<()> {
         let (meta, _) = parse_note(&self.candidate)?;
-        self.contract = Contract::DocumentV2;
+        self.contract = Contract::DocumentV3;
         self.authoring_version = Some(STANDARD_VERSION);
         self.authoring_sha256 = Some(hash(standard(STANDARD, &meta).as_bytes()));
         Ok(())
@@ -224,6 +249,64 @@ pub(super) fn policy(packet: &Packet) -> String {
         p.push_str(frozen.map_or(CURRENT.capacity, |f| f.capacity.as_str()));
     }
     p
+}
+
+// Derive the provider contract from the common locator schema. No field
+// can supply an independent verdict or override another unit.
+pub(super) fn unit_schema(mut spec: ToolSpec) -> ToolSpec {
+    spec.description =
+        "Review every unit once. Explain the support or the specific next action in reason.".into();
+    let p = &mut spec.parameters;
+    let mut units = p["properties"]["assessments"].take();
+    units["description"] =
+        json!("One status per packet unit. Only supported units may apply decisions.");
+    let row = &mut units["items"];
+    row["required"] = json!(["unit_id", "status", "reason", "evidence"]);
+    let fields = row["properties"].as_object_mut().unwrap();
+    fields.remove("classification");
+    let reason = fields.remove("rationale").unwrap();
+    fields.insert("reason".into(), reason);
+    fields.insert("status".into(),json!({"type":"string","enum":["supported","structural","unknown","revision_required","decision_required"]}));
+    p["properties"] = json!({"checked_sources":p["properties"]["checked_sources"],"units":units});
+    p["required"] = json!(["checked_sources", "units"]);
+    spec
+}
+
+impl Contract {
+    // Only a schema-checked wire response enters here. Project once into
+    // the durable vocabulary used by proof checking and receipt replay.
+    pub(super) fn normalize(self, value: &mut Value) -> Result<()> {
+        match self {
+            Self::Original => return Ok(()),
+            Self::DocumentV2 => return disposition(value),
+            Self::DocumentV3 => {}
+        }
+        let mut units = value
+            .as_object_mut()
+            .unwrap()
+            .remove("units")
+            .context("Missing units")?;
+        // Validate reasons, evidence and applications in the shared checker,
+        // after decoding all coordinates. Early failure hides independent defects.
+        let mut findings = Vec::new();
+        for row in units.as_array_mut().context("Expected unit list")? {
+            let fields = row.as_object_mut().unwrap();
+            let status = fields.remove("status").context("Missing status")?;
+            let reason = fields.remove("reason").context("Missing reason")?;
+            let issue = matches!(
+                status.as_str(),
+                Some("revision_required" | "decision_required")
+            );
+            if issue {
+                findings.push(json!({"unit_id":row["unit_id"],"action":status,"reason":reason}));
+            }
+            row["classification"] = if issue { json!("unsupported") } else { status };
+            row["rationale"] = reason;
+        }
+        value["assessments"] = units;
+        value["findings"] = json!(findings);
+        disposition(value)
+    }
 }
 
 pub(super) fn schema(mut spec: ToolSpec) -> ToolSpec {
@@ -396,6 +479,20 @@ mod tests {
             let prior = hash(standard(&v4().standard, &meta).as_bytes());
             assert_eq!(reusable_policy(4, &prior, &meta), kind != "testcase");
             assert!(!reusable_policy(4, "changed", &meta));
+        }
+    }
+
+    #[test]
+    fn frozen_v10_retains_the_reviewed_contract() {
+        assert_eq!(
+            hash(v10().standard.as_bytes()),
+            "d9cfdfdfe6ec35a5494f8296359bc16fb9f8b54500e01970e7a487dae1151d7b"
+        );
+        for kind in ["brd", "plan", "delivery_plan", "pbi"] {
+            let m = json!({"type":kind});
+            let digest = hash(standard(&v10().standard, &m).as_bytes());
+            assert!(reusable_policy(10, &digest, &m));
+            assert!(!reusable_policy(10, &current_standard(&m), &m));
         }
     }
 
