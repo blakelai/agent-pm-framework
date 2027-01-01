@@ -951,7 +951,7 @@ impl Packet {
         }
         // The IDs and record digests are application-owned. Readiness or routing
         // fields cannot be smuggled through front matter outside the unit review.
-        let records = crate::records::Records::for_edit(w)?;
+        let mut records = crate::records::Records::for_edit(w)?;
         // Preserve real document version and typed provenance. Valid inputs
         // do not have to remove their links to enter provisional review.
         if !meta["version"].is_null() {
@@ -1064,11 +1064,11 @@ impl Packet {
             crate::records::positive_version(&parents[0].metadata)?;
             parents
         } else {
-            crate::claims::lineage::design(
-                &records,
-                &crate::records::parse_document(path, &candidate)?,
-                citations,
-            )?
+            // Resolve AC declarations against this revision just as the native
+            // change audit does. A new label need not exist in the base.
+            let proposed = crate::records::parse_document(path, &candidate)?;
+            records.overlay(&proposed);
+            crate::claims::lineage::design(&records, &proposed, citations)?
         };
         if !lineage.is_empty() {
             ensure!(

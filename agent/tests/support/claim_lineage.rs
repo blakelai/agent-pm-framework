@@ -74,7 +74,7 @@ async fn mapped_ac_inherits_only_its_own_reviewed_branch() {
                 json!({"parents":[prd],"evidence":["EVD-REG"],"requirement_kind":"FR"}),
                 "Reprinting preserves the same number.",
             ),
-            (pbi, "pbi", pbi_meta, criteria),
+            (pbi, "pbi", pbi_meta.clone(), criteria),
             (tc, "testcase", cases.clone(), observation),
             (
                 "08_Verification/Cases/TC-HELD.md",
@@ -82,8 +82,22 @@ async fn mapped_ac_inherits_only_its_own_reviewed_branch() {
                 cases,
                 observation,
             ),
+            (
+                pbi,
+                "pbi",
+                pbi_meta,
+                "- AC-01: First print shows the original number.\n- AC-02: Reprinting preserves the same number.\n- AC-03: First print shows the original booking number.",
+            ),
         ] {
-            if path.ends_with("TC-HELD.md") {
+            let revision = path == pbi && w.read(pbi).is_ok();
+            if revision {
+                sources.retain(|s| s != pbi);
+                m["ac_requirements"]
+                    .as_array_mut()
+                    .unwrap()
+                    .push(json!("AC-03=REQ-FIRST"));
+            }
+            if revision || path.ends_with("TC-HELD.md") {
                 q.lock().unwrap().extend([reply("ask_clarification",json!({"questions":[{"id":"missing","header":"Old bookings","question":"Print without a number?","affected":[path]}]})),done()]);
                 run().await;
                 let question = load().clarification_round[0].clone();
@@ -116,6 +130,10 @@ async fn mapped_ac_inherits_only_its_own_reviewed_branch() {
                     rows[i + 1]["evidence"] = json!([{"path":parent,"line":pin(parent)["claim_store"]["claims"][1]["line"]}]);
                 }
             }
+            if revision {
+                rows[3]["evidence"] = rows[1]["evidence"].clone();
+                rows[4] = json!({"unit_id":5,"classification":"unknown","rationale":"Pending.","evidence":[]});
+            }
             if kind == "testcase" {
                 let ac = &pin(pbi)["claim_store"]["claims"][2];
                 assert!(ac["evidence_ref"].is_string());
@@ -130,10 +148,17 @@ async fn mapped_ac_inherits_only_its_own_reviewed_branch() {
                     citations.retain(|item| item["source_ref"] == pin(pbi)["source_ref"]);
                 }
             }
+            let consumer = "08_Verification/Cases/TC-HELD.md";
+            let prior = revision.then(|| w.read(consumer).unwrap());
+            let base = if revision {
+                pin(pbi)["source_ref"].clone()
+            } else {
+                Value::Null
+            };
             let proposal = |citations: &[Value]| {
                 reply(
                     "write_draft",
-                    json!({"target":path,"base_ref":null,"content":content,"citations":citations}),
+                    json!({"target":path,"base_ref":base,"content":content,"citations":citations}),
                 )
             };
             let verdict = |a: &Value| {
@@ -160,7 +185,7 @@ async fn mapped_ac_inherits_only_its_own_reviewed_branch() {
                 );
                 assert!(w.read(path).is_err());
             }
-            if kind == "pbi" || kind == "testcase" {
+            if !revision && (kind == "pbi" || kind == "testcase") {
                 let mut wrong = rows.clone();
                 wrong[1]["evidence"] = if kind == "pbi" {
                     rows[2]["evidence"].clone()
@@ -187,6 +212,19 @@ async fn mapped_ac_inherits_only_its_own_reviewed_branch() {
                 chat_receipts(&s).iter().rev().nth(1),
                 s.draft_reviews.last().and_then(|v| v.error.as_ref())
             );
+            if revision {
+                assert_eq!(result["document"]["version"], 2);
+                assert_eq!(result["readiness"], "partial");
+                assert_eq!(prior.unwrap(), w.read(consumer).unwrap());
+                assert!(
+                    pm_agent::validation::inspect(&w)
+                        .unwrap()
+                        .iter()
+                        .any(|f| f.file == consumer
+                            && f.code == "PENDING_DECISIONS"
+                            && f.level == "ERROR")
+                );
+            }
             if kind == "testcase" {
                 let packet = &s.draft_reviews.last().unwrap().packet;
                 assert_eq!(packet.reviewed_ac_lines[pbi].len(), 1);

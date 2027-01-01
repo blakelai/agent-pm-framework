@@ -2033,19 +2033,29 @@ fn inspect_change(
     // inheritance chain. Preserve the consumer and report its old pin on
     // inspection. Invalid pre-existing proof never receives this exception.
     let mut inherited = BTreeSet::new();
+    let mut held_consumers = BTreeSet::new();
     if let Some(previous) = old
         && previous.kind == candidate.kind
         && previous.id == candidate.id
         && previous.hash != candidate.hash
-        && matches!(candidate.kind.as_str(), "prd" | "brd" | "evidence")
     {
         for d in &records.active {
-            if matches!(d.kind.as_str(), "prd" | "requirement")
-                && traceability::evidence_links(records, d).is_ok_and(|links| links.is_empty())
+            let inherited_basis = matches!(candidate.kind.as_str(), "prd" | "brd" | "evidence")
+                && matches!(d.kind.as_str(), "prd" | "requirement")
+                && traceability::evidence_links(records, d).is_ok_and(|links| links.is_empty());
+            let held = !entering_done
+                && d.metadata.get("pending_decisions").is_some()
+                && crate::grounding::design_parent(&d.kind).is_some();
+            if (inherited_basis || held)
                 && traceability::lineage_from(records, d)
                     .is_ok_and(|edges| edges.iter().any(|edge| edge.target.path == previous.path))
             {
-                inherited.insert(d.path.clone());
+                if inherited_basis {
+                    inherited.insert(d.path.clone());
+                }
+                if held && matches!(pending_inventory(records, d, None), Ok(true)) {
+                    held_consumers.insert(d.path.clone());
+                }
             }
         }
     }
@@ -2159,7 +2169,11 @@ fn inspect_change(
                 *n = n.saturating_sub(1);
                 present
             });
-            if f.code == "EVIDENCE_REQUIRED" && inherited.contains(&d.path) {
+            // Only a previously verified downstream ledger may become
+            // stale here. Its own audit and next save still check live pins.
+            if f.code == "EVIDENCE_REQUIRED" && inherited.contains(&d.path)
+                || f.code == "PENDING_DECISIONS" && held_consumers.contains(&d.path)
+            {
                 continue;
             }
             // An upstream AC edit publishes first. Keep the consumer's old
