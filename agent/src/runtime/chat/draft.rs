@@ -13,11 +13,12 @@ impl Session {
             return Ok(wire.clone());
         };
         let pin = |key: &str| authoring::pin(chat, w, key);
+        let catalog = discovery::Catalog::new(w);
         let target = tools::string(wire, "target")?;
         let path = if chat.pins.contains_key(target) {
             pin(target)?.path.clone()
         } else {
-            discovery::path(w, target)?
+            catalog.path(target)?
         };
         let expected = if wire["base_ref"].is_null() {
             ensure!(
@@ -38,7 +39,7 @@ impl Session {
         let (mut meta, body) = if native_markdown {
             parse_note(tools::string(wire, "content")?)?
         } else {
-            authoring::compile(chat, w, &path, wire, expected)?
+            authoring::compile(chat, &catalog, &path, wire, expected)?
         };
         if expected.is_none() {
             ensure!(
@@ -71,7 +72,7 @@ impl Session {
                     row["description"] = scope;
                 }
             }
-            *items = authoring::resolve(chat, w, &path, "planning_refs", items)?;
+            *items = authoring::resolve(chat, &catalog, &path, "planning_refs", items)?;
         }
         ensure!(
             meta["advisory_only"] != true || meta["items"].as_array().is_none_or(Vec::is_empty),

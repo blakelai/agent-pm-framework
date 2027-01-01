@@ -1,6 +1,6 @@
 //! Navigation tokens expand in prose only. They never add evidence or relations.
 use super::*;
-use pulldown_cmark::{Event, Parser, Tag};
+use pulldown_cmark::{Event, Options, Parser, Tag};
 
 fn destination(from: &str, to: &str) -> String {
     let mut dir = from.split('/').collect::<Vec<_>>();
@@ -34,14 +34,47 @@ fn label(s: &str) -> Result<String> {
     }
     Ok(text)
 }
+// A Markdown destination is already a link. Never persist an ephemeral
+// handle there, or render a second link inside it.
+fn portable(dest: &str, offset: usize) -> Result<()> {
+    if dest.starts_with("//") || reqwest::Url::parse(dest).is_ok() {
+        return Ok(());
+    }
+    let local = crate::okf::decode(dest);
+    let ephemeral = local.split(['/', '?', '#', '=', '&']).any(|part| {
+        part.strip_prefix('R')
+            .is_some_and(|id| id.len() == 20 && id.bytes().all(|b| b.is_ascii_hexdigit()))
+    });
+    ensure!(
+        !ephemeral && !local.contains("{{link:"),
+        "content at byte {offset}: a Markdown destination cannot contain a session reference. Replace the entire link with standalone {{{{link:SOURCE_REF|label}}}} using the current source_ref from read, or use a relative Vault path."
+    );
+    Ok(())
+}
+
 pub(super) fn render(w: &Workspace, state: &State, path: &str, body: &str) -> Result<String> {
+    let parser = Parser::new_ext(
+        body,
+        Options::ENABLE_WIKILINKS
+            | Options::ENABLE_TABLES
+            | Options::ENABLE_MATH
+            | Options::ENABLE_FOOTNOTES,
+    );
+    let mut excluded = Vec::new();
+    for (_, definition) in parser.reference_definitions().iter() {
+        portable(&definition.dest, definition.span.start)?;
+        excluded.push(definition.span.clone());
+    }
+    for (event, range) in parser.into_offset_iter() {
+        if let Event::Start(Tag::Link { dest_url, .. } | Tag::Image { dest_url, .. }) = event {
+            portable(&dest_url, range.start)?;
+            excluded.push(range);
+        }
+    }
     if !body.contains("{{link:") {
         return Ok(body.into());
     }
-    let mut excluded = crate::markdown::literal_ranges(body).collect::<Vec<_>>();
-    excluded.extend(Parser::new(body).into_offset_iter().filter_map(|(e, r)| {
-        matches!(e, Event::Start(Tag::Link { .. } | Tag::Image { .. })).then_some(r)
-    }));
+    excluded.extend(crate::markdown::literal_ranges(body));
     let mut text = String::new();
     let mut last = 0;
     for (start, _) in body.match_indices("{{link:") {

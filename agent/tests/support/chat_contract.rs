@@ -5722,3 +5722,89 @@ async fn native_revision_reviews_changed_context_only() {
         server.abort();
     }
 }
+
+#[tokio::test]
+async fn navigation_handles_never_persist_as_markdown_destinations() {
+    for protocol in [Protocol::Responses, Protocol::ChatCompletions] {
+        let (_dir, w) = fixture();
+        let draft = grounding_args(&w, "Integer durations from 1 through 7 are valid.");
+        let src = draft["citations"][0]["path"].as_str().unwrap();
+        let path = draft["path"].as_str().unwrap();
+        let reply =
+            |name: &str, args| fixture_reply(&protocol, "", vec![call(0, name, name, args)]);
+        let done = || fixture_reply(&protocol, "Done", vec![]);
+        let (url, q, requests, server) =
+            server(vec![reply("read", json!({"target":src})), done()]).await;
+        configure_chat(&w, url, &protocol);
+        let store = store::Store::open(&w.path(".pm-agent/runtime.sqlite3").unwrap()).unwrap();
+        assert!(
+            json_chat(&w)
+                .arg("Read")
+                .output()
+                .await
+                .unwrap()
+                .status
+                .success()
+        );
+        let id = store.sessions().unwrap()[0].0.clone();
+        let last = || {
+            chat_receipts(&store.load::<Session>(&id).unwrap())
+                .pop()
+                .unwrap()
+        };
+        let r = last()["source_ref"].as_str().unwrap().to_owned();
+        let submit = |link: &str| {
+            reply(
+                "write_draft",
+                json!({"target":path,"base_ref":null,"content":format!("{} {link}",draft["content"].as_str().unwrap().trim_end()),"citations":[{"source_ref":r,"start_line":1,"end_line":1}]}),
+            )
+        };
+        let turn = || {
+            let mut cmd = json_chat(&w);
+            cmd.args(["--session", &id, "Continue"]);
+            cmd
+        };
+        for invalid in [
+            format!("[DEV]({r})"),
+            format!("[DEV]({{{{link:{r}}}}})"),
+            "[DEV](Raaaaaaaaaaaaaaaaaaaa)".into(),
+        ] {
+            let count = requests.lock().unwrap().len();
+            q.lock().unwrap().extend([submit(&invalid), done()]);
+            let _ = turn().output().await.unwrap();
+            let result = last();
+            assert_eq!(result["status"], "rejected", "{result}");
+            assert!(
+                result.to_string().contains("Markdown destination"),
+                "{result}"
+            );
+            assert_eq!(requests.lock().unwrap().len(), count + 2);
+            assert!(!w.path(path).unwrap().exists());
+        }
+        q.lock().unwrap().extend([
+            submit(&format!("{{{{link:{r}|DEV}}}}")),
+            reply("submit_grounding_review",json!({"checked_sources":[src],"assessments":assessment_values(draft["content"].as_str().unwrap(),src,&w.read(src).unwrap()),"findings":[]})),
+            done()]);
+        let _ = turn().output().await.unwrap();
+        if store.load::<Session>(&id).unwrap().draft_preview.is_some() {
+            let _ = respond(&w, &id, json!({"action":"approve"}))
+                .output()
+                .await
+                .unwrap();
+        }
+        assert_eq!(last()["status"], "saved", "{}", last());
+        let saved = w.read(path).unwrap();
+        q.lock()
+            .unwrap()
+            .extend([reply("read", json!({"target":path})), done()]);
+        let _ = turn().output().await.unwrap();
+        let read = last();
+        let body = read["editable_content"].as_str().unwrap();
+        assert!(body.contains(&format!("[DEV](../{src})")) && !saved.contains(&r));
+        q.lock().unwrap().extend([reply("write_draft",json!({"target":path,"base_ref":read["source_ref"],"metadata":{"title":"Grounding fixture"},"content":body})),done()]);
+        let _ = turn().output().await.unwrap();
+        assert_eq!(last()["status"], "unchanged", "{}", last());
+        assert_eq!(w.read(path).unwrap(), saved);
+        server.abort();
+    }
+}

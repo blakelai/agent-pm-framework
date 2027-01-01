@@ -98,14 +98,46 @@ pub(super) async fn search(w: &Workspace, a: &Value) -> Result<Value> {
     }
     Ok(json!({"status":"ok","items":items,"next_cursor":next.map(|n|format!("{key}.{n}"))}))
 }
-pub(super) fn path(w: &Workspace, target: &str) -> Result<String> {
-    if target.contains('/') || target.ends_with(".md") {
-        return Ok(target.to_string());
-    }
-    let r = crate::records::Records::for_edit(w)?;
-    Ok(r.by_id(target)?.path.clone())
+/// One invocation owns the snapshot, including any load failure. Rechecking
+/// a preview under the writer lock always starts with a fresh catalog.
+pub(super) struct Catalog<'a> {
+    pub(super) workspace: &'a Workspace,
+    #[cfg(test)]
+    pub(super) loads: std::cell::Cell<usize>,
+    records: std::cell::OnceCell<Result<crate::records::Records>>,
 }
+impl<'a> Catalog<'a> {
+    pub(super) fn new(workspace: &'a Workspace) -> Self {
+        Self {
+            workspace,
+            #[cfg(test)]
+            loads: Default::default(),
+            records: Default::default(),
+        }
+    }
+
+    pub(super) fn by_id(&self, id: &str) -> Result<&crate::workspace::Document> {
+        self.records
+            .get_or_init(|| {
+                #[cfg(test)]
+                self.loads.set(self.loads.get() + 1);
+                crate::records::Records::for_edit(self.workspace)
+            })
+            .as_ref()
+            .map_err(|e| anyhow::anyhow!("{e:#}"))?
+            .by_id(id)
+    }
+
+    pub(super) fn path(&self, target: &str) -> Result<String> {
+        if target.contains('/') || target.ends_with(".md") {
+            return Ok(target.to_string());
+        }
+        Ok(self.by_id(target)?.path.clone())
+    }
+}
+
 pub(super) async fn read(w: &Workspace, s: &mut Session, a: &Value) -> Result<Value> {
+    let catalog = Catalog::new(w);
     let target = &a["target"];
     let path = if let Some(id) = target.as_str() {
         if let Some(p) = s.state().pins.get(id) {
@@ -119,7 +151,7 @@ pub(super) async fn read(w: &Workspace, s: &mut Session, a: &Value) -> Result<Va
                 "No template at {id}. Use search for current paths. A delivery_plan needs no template."
             );
         }
-        path(w, id)?
+        catalog.path(id)?
     } else {
         tools::execute(
             w,
@@ -186,7 +218,7 @@ pub(super) async fn read(w: &Workspace, s: &mut Session, a: &Value) -> Result<Va
         result["document"]["id"] = Value::Null;
         result["document"]["view_id"] = meta["id"].clone();
     }
-    authoring::inspect(s.state(), w, text, &mut result);
+    authoring::inspect(s.state(), &catalog, text, &mut result);
     let session = s.id.clone();
     crate::claims::read_claims(w, &session, &mut s.state().references, &mut result)?;
     let proof_base = crate::claims::base(w, &path)?;

@@ -220,7 +220,8 @@ pub(super) fn pin<'a>(chat: &'a State, w: &Workspace, key: &str) -> Result<&'a d
     );
     Ok(p)
 }
-fn identified(w: &Workspace, p: &discovery::Pin, field: &str) -> Result<Value> {
+fn identified(catalog: &discovery::Catalog<'_>, p: &discovery::Pin, field: &str) -> Result<Value> {
+    let w = catalog.workspace;
     let m = parse_note(&w.read(&p.path)?)
         .map(|v| v.0)
         .unwrap_or_default();
@@ -231,8 +232,7 @@ fn identified(w: &Workspace, p: &discovery::Pin, field: &str) -> Result<Value> {
     );
     let id = tools::string(&m, "id")?;
     crate::records::lookup_id(id)?;
-    let records = crate::records::Records::for_edit(w)?;
-    let doc = records.by_id(id)?;
+    let doc = catalog.by_id(id)?;
     ensure!(
         doc.path == p.path && doc.hash == p.sha256,
         "{field}: {} does not own active document {id}",
@@ -243,11 +243,12 @@ fn identified(w: &Workspace, p: &discovery::Pin, field: &str) -> Result<Value> {
 
 pub(super) fn resolve(
     chat: &State,
-    w: &Workspace,
+    catalog: &discovery::Catalog<'_>,
     path: &str,
     key: &str,
     value: &Value,
 ) -> Result<Value> {
+    let w = catalog.workspace;
     let get = |v: &Value| pin(chat, w, v.as_str().context("Expected source_ref")?);
     if matches!(key, "capacity_source" | "capacity_question") {
         return Ok(json!(get(value)?.path));
@@ -280,7 +281,7 @@ pub(super) fn resolve(
             out.push(def);
             continue;
         }
-        let m = identified(w, p, key)?;
+        let m = identified(catalog, p, key)?;
         let id = tools::string(&m, "id")?;
         let resolved = match key {
             "planning_refs" => {
@@ -306,11 +307,12 @@ pub(super) fn resolve(
 
 pub(super) fn compile(
     chat: &State,
-    w: &Workspace,
+    catalog: &discovery::Catalog<'_>,
     path: &str,
     wire: &Value,
     base: Option<&String>,
 ) -> Result<(Value, String)> {
+    let w = catalog.workspace;
     let body = tools::string(wire, "content")?;
     ensure!(
         body.trim_start_matches(|c: char| c.is_whitespace() || c == '\u{feff}')
@@ -404,7 +406,7 @@ pub(super) fn compile(
             continue;
         }
         ensure!(applies(k, &kind), "metadata.{k} does not apply to {kind}");
-        let replacement = resolve(chat, w, path, k, value)?;
+        let replacement = resolve(chat, catalog, path, k, value)?;
         // Legacy notes may spell a parent as an ID. Keep that representation
         // only when its exact ordered targets are unchanged.
         if k == "parents"
@@ -414,7 +416,7 @@ pub(super) fn compile(
             && old.len() == new.len()
             && old.iter().zip(new).all(|(a, b)| {
                 a.as_str()
-                    .and_then(|id| discovery::path(w, id).ok())
+                    .and_then(|id| catalog.path(id).ok())
                     .as_deref()
                     .is_some_and(|path| b == path)
             })
@@ -431,14 +433,21 @@ pub(super) fn compile(
 
 // Never issue an implicit read of another document. Omit a relation from the
 // editable patch until the session has a matching receipt for every member.
-fn project(chat: &State, w: &Workspace, m: &Value, key: &str, value: &Value) -> Option<Value> {
+fn project(
+    chat: &State,
+    catalog: &discovery::Catalog<'_>,
+    m: &Value,
+    key: &str,
+    value: &Value,
+) -> Option<Value> {
+    let w = catalog.workspace;
     let handle = |target: &str, at: Option<u64>, digest: Option<&str>| {
         let locator = if key == "contexts" {
             format!("02_Domain/{target}/CONTEXT.md")
         } else {
             target.to_string()
         };
-        let path = discovery::path(w, &locator).ok()?;
+        let path = catalog.path(&locator).ok()?;
         let current = hash(w.read(&path).ok()?.as_bytes());
         let prior = m["evidence_ranges"]
             .as_array()
@@ -501,7 +510,13 @@ fn project(chat: &State, w: &Workspace, m: &Value, key: &str, value: &Value) -> 
     Some(Value::Array(items))
 }
 
-pub(super) fn inspect(chat: &State, w: &Workspace, text: &str, result: &mut Value) {
+pub(super) fn inspect(
+    chat: &State,
+    catalog: &discovery::Catalog<'_>,
+    text: &str,
+    result: &mut Value,
+) {
+    let w = catalog.workspace;
     result["citation"] = json!({"source_ref":result["source_ref"],"start_line":result["range"]["start_line"],"end_line":result["range"]["end_line"]});
     if result["next_line"].is_number() || result["range"]["start_line"] != 1 {
         return;
@@ -516,7 +531,7 @@ pub(super) fn inspect(chat: &State, w: &Workspace, text: &str, result: &mut Valu
     let mut preserved = vec![];
     for k in fields().as_object().unwrap().keys() {
         if let Some(v) = m.get(k).filter(|v| !v.is_null()) {
-            if let Some(projected) = project(chat, w, &m, k, v) {
+            if let Some(projected) = project(chat, catalog, &m, k, v) {
                 edit[k] = projected;
             } else {
                 preserved.push(k.clone());
@@ -588,6 +603,7 @@ mod tests {
         let note = "---\nid: PBI-1\ntype: pbi\ntitle: Initial\ndoc_status: draft\nwork_type: feature\nowner: User\nsatisfies: [REQ-1]\nx-user: [one,two]\nversion: 4\n---\nBody\n";
         crate::workspace::atomic_write(&w.path(path)?, note.as_bytes())?;
         let chat = State::default();
+        let catalog = discovery::Catalog::new(&w);
         let schema = chat
             .specs()
             .into_iter()
@@ -597,13 +613,13 @@ mod tests {
         let base = hash(note.as_bytes());
         let mut wire = json!({"target":path,"base_ref":"R01234567890123456789","content":"New body","metadata":{"title":"Changed","remove":["owner"],"satisfies":[]}});
         tools::validate_arguments(&schema, &wire)?;
-        let (m, body) = compile(&chat, &w, path, &wire, Some(&base))?;
+        let (m, body) = compile(&chat, &catalog, path, &wire, Some(&base))?;
         assert_eq!(body, "New body");
         assert_eq!(m["satisfies"], json!([]));
         assert_eq!(m["work_type"], "feature");
         assert_eq!(m["x-user"], json!(["one", "two"]));
         assert!(m.get("owner").is_none() && m.get("version").is_none());
-        assert!(compile(&chat, &w, path, &wire, Some(&String::new())).is_err());
+        assert!(compile(&chat, &catalog, path, &wire, Some(&String::new())).is_err());
         for invalid in [
             json!({"version":1}),
             json!({"sha256":"x"}),
@@ -622,15 +638,73 @@ mod tests {
             json!({"owner":"x","remove":["owner"]}),
         ] {
             wire["metadata"] = invalid;
-            assert!(compile(&chat, &w, path, &wire, Some(&base)).is_err());
+            assert!(compile(&chat, &catalog, path, &wire, Some(&base)).is_err());
         }
         wire["metadata"] = json!({});
         assert_eq!(
-            compile(&chat, &w, path, &wire, Some(&base))?.0["satisfies"],
+            compile(&chat, &catalog, path, &wire, Some(&base))?.0["satisfies"],
             json!(["REQ-1"])
         );
         wire["content"] = json!(note);
-        assert!(compile(&chat, &w, path, &wire, Some(&base)).is_err());
+        assert!(compile(&chat, &catalog, path, &wire, Some(&base)).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn large_parent_replacement_and_projection_use_fresh_invocation_snapshots() -> Result<()> {
+        use discovery::Catalog;
+        let tmp = tempfile::tempdir()?;
+        let w = Workspace::at(tmp.path().to_owned());
+        let mut chat = State::default();
+        let mut parents = vec![];
+        let mut handles = vec![];
+        for n in 0..96 {
+            let id = format!("BRD-{n}");
+            let path = format!("04_Requirements/{id}.md");
+            let note = format!(
+                "---\nid: {id}\ntype: brd\ntitle: Parent\nversion: 1\ndoc_status: draft\n---\nBody\n"
+            );
+            crate::workspace::atomic_write(&w.path(&path)?, note.as_bytes())?;
+            let key = format!("R{n:020x}");
+            chat.pins.insert(
+                key.clone(),
+                discovery::Pin {
+                    path,
+                    sha256: hash(note.as_bytes()),
+                    first: 1,
+                    last: 8,
+                    proof_base: None,
+                },
+            );
+            parents.push(id);
+            handles.push(key);
+        }
+        let path = "04_Requirements/PRD-1.md";
+        let base = format!(
+            "---\nid: PRD-1\ntype: prd\ndoc_status: draft\ntitle: Product\nversion: 1\nparents: {}\n---\nBody\n",
+            serde_json::to_string(&parents)?
+        );
+        crate::workspace::atomic_write(&w.path(path)?, base.as_bytes())?;
+        let wire = json!({"metadata":{"parents":handles},"content":"Body"});
+        let digest = hash(base.as_bytes());
+        let prepare = |catalog: &Catalog<'_>| compile(&chat, catalog, path, &wire, Some(&digest));
+        let write = Catalog::new(&w);
+        let (meta, _) = prepare(&write)?;
+        assert_eq!(meta["parents"], json!(parents));
+        assert_eq!(write.loads.get(), 1);
+        let read = Catalog::new(&w);
+        let mut result = json!({"range":{"start_line":1}});
+        inspect(&chat, &read, &base, &mut result);
+        assert_eq!(result["editable_metadata"]["parents"], json!(handles));
+        assert_eq!(read.loads.get(), 1);
+        let original = w.path("04_Requirements/BRD-95.md")?;
+        let duplicate = w.path("04_Requirements/duplicate.md")?;
+        std::fs::copy(&original, &duplicate)?;
+        assert!(prepare(&Catalog::new(&w)).is_err());
+        std::fs::remove_file(duplicate)?;
+        let changed = std::fs::read_to_string(&original)?.replace("Body", "Changed");
+        crate::workspace::atomic_write(&original, changed.as_bytes())?;
+        assert!(format!("{:#}", prepare(&Catalog::new(&w)).unwrap_err()).contains("Stale"));
         Ok(())
     }
 
@@ -661,6 +735,21 @@ mod tests {
             out,
             "[試辦](../04_Requirements/BRD-1.md) and `{{link:example}}`\n\n[web](https://example.org)"
         );
+        for invalid in [
+            format!("[DEV]({key})"),
+            format!("[DEV]({{{{link:{key}}}}})"),
+            format!("[DEV][dev]\n\n[dev]: {key}"),
+            format!("![]({key})"),
+            format!("[[{key}|DEV]]"),
+            "[unknown](Raaaaaaaaaaaaaaaaaaaa)".into(),
+        ] {
+            let err = links::render(&w, &chat, target, &invalid).unwrap_err();
+            assert!(err.to_string().contains("content"), "{err}");
+        }
+        let literals = format!(
+            "\n[real](../04_Requirements/BRD-1.md) [web](https://example.org/{key}) `[demo]({key})`\n\n~~~\n[x]({key})\n~~~"
+        );
+        assert_eq!(links::render(&w, &chat, target, &literals)?, literals);
         assert_eq!(links::render(&w, &chat, target, &out)?, out);
         assert!(
             check_form(&json!({"metadata":{"planning_refs":[{"source_ref":"BRD-1"}]}}))
