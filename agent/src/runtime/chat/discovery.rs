@@ -108,6 +108,17 @@ pub(super) fn path(w: &Workspace, target: &str) -> Result<String> {
 pub(super) async fn read(w: &Workspace, s: &mut Session, a: &Value) -> Result<Value> {
     let target = &a["target"];
     let path = if let Some(id) = target.as_str() {
+        if let Some(p) = s.state().pins.get(id) {
+            anyhow::bail!(
+                "This is a source_ref. Use read with target {:?} or use the source_ref in citations",
+                p.path
+            );
+        }
+        if id.starts_with("80_Templates/") && !w.path(id)?.try_exists()? {
+            anyhow::bail!(
+                "No template at {id}. Use search for current paths. A delivery_plan needs no template."
+            );
+        }
         path(w, id)?
     } else {
         tools::execute(

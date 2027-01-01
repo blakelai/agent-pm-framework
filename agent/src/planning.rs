@@ -363,7 +363,7 @@ fn parse_effort(body: &str, headers: &[&str]) -> Result<BTreeMap<String, f64>> {
             0. <= o && o <= m && m <= p,
             "Require 0 <= O <= M <= P at table line {line} for {role}"
         );
-        result.insert(role.clone(), finite((o + 4. * m + p) / 6.)?);
+        result.insert(role.clone(), pert(o, m, p)?);
     }
     ensure!(!result.is_empty(), "Empty estimate");
     Ok(result)
@@ -687,16 +687,9 @@ pub(crate) fn nominal(people: &str, project: &str) -> Result<(Vec<usize>, Value)
     ))
 }
 
-fn calculate_from(
-    t: &Catalog,
-    read_input: impl Fn(&str) -> Result<(Value, String)>,
-    documents: impl FnOnce() -> Result<Vec<Document>>,
-    decisions: &Decisions,
-    moves: &BTreeMap<String, Option<i64>>,
-) -> Result<Forecast> {
-    let (_, body) = read_input("06_Delivery/Iterations.md")?;
+fn calendar(body: &str) -> Result<BTreeMap<i64, Period>> {
     let mut periods = BTreeMap::new();
-    for row in table(&body, &["Sprint", "Start", "End", "Goal"])? {
+    for row in table(body, &["Sprint", "Start", "End", "Goal"])? {
         let sprint: i64 = row[0].parse().context("Sprint must be an integer")?;
         let period = Period {
             sprint,
@@ -722,6 +715,39 @@ fn calculate_from(
         ordered.windows(2).all(|p| p[1].start > p[0].end),
         "Duplicate, inverted or overlapping iterations"
     );
+    Ok(periods)
+}
+
+pub(crate) fn scenario(
+    people: &str,
+    project: &str,
+    iterations: &str,
+    settings: &str,
+) -> Result<(Vec<usize>, Value)> {
+    let periods = calendar(&parse_note(iterations)?.1)?;
+    let as_of = optional_date(&parse_note(settings)?.0, "as_of")?
+        .context("Set Planning.as_of before calculating")?;
+    let (_, body) = parse_note(people)?;
+    let (caps, lines) = allocations(&body, project, Some((&periods, as_of)))?;
+    let offset = people.lines().count() - body.lines().count();
+    let rows=caps.into_iter().filter(|((s,_),_)|periods[s].end>=as_of).map(|((s,role),c)|json!({"period":s,"role":role,"start":periods[&s].start,"end":periods[&s].end,"person_days":c.capacity})).collect::<Vec<_>>();
+    Ok((lines.into_iter().map(|n| n + offset).collect(), json!(rows)))
+}
+
+pub(crate) fn pert(o: f64, m: f64, p: f64) -> Result<f64> {
+    ensure!(0. <= o && o <= m && m <= p, "Expected 0 <= O <= M <= P");
+    finite((o + 4. * m + p) / 6.)
+}
+
+fn calculate_from(
+    t: &Catalog,
+    read_input: impl Fn(&str) -> Result<(Value, String)>,
+    documents: impl FnOnce() -> Result<Vec<Document>>,
+    decisions: &Decisions,
+    moves: &BTreeMap<String, Option<i64>>,
+) -> Result<Forecast> {
+    let (_, body) = read_input("06_Delivery/Iterations.md")?;
+    let periods = calendar(&body)?;
     let (config, _) = read_input("06_Delivery/Planning.md")?;
     let as_of = optional_date(&config, "as_of")?.ok_or(Incomplete(
         "Planning is not configured: set as_of in 06_Delivery/Planning.md to YYYY-MM-DD",

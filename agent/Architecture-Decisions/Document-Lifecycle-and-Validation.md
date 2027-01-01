@@ -293,3 +293,11 @@ This replaces v9's input grant rule. A snapshot can invalidate a grant. It canno
 - Replay completed v9 records using their frozen policy. Reassess historical plans before reuse without changing their original bytes, receipts or versions. A historic generic snapshot never becomes a v10 grant.
 
 Exercise both protocols with ordinary and mixed decisions, operational counts, attempted escalation, stale inputs before and after preview, unchanged and revised scenarios, missing calculation evidence, signed comparisons and historical proof. The program checks the declared scope and arithmetic. The operator checks that the proposed interpretation matches the answer. The reviewer checks what the prose asserts.
+
+## Named calculations and planning scope
+
+A discussion cites work without scheduling it. Reserve items for formal scheduling. Planning references select pinned document context, never an assignment, an estimate or an exception to open decisions. Review the applicability of each selected source to an authored scope statement. Dependent behavior stays conditional. A whole-package estimate cannot price a subset. A scoped estimate needs a separately evidenced scope and role. Unestimated is distinct from zero.
+
+Use a standalone calculation slot and a declarative definition in Markdown metadata. Resolve physical source coordinates against the same evidence manifest as the draft. Programme-owned output records the exact operands, period identities, formula version, dimensions and result. Recompute before review and under the ordinary write lock, and audit using the same evaluator. Any changed basis follows the existing design revision rule. Compare signed capacity minus demand at each named bound. Never select operands by the order in which numbers occur in prose.
+
+Keep the generated output visible as context. Only the authored scope statement can establish relevance and must pass independent review against the selected inputs. No output can approve its premises, authorize execution, settle a Question or establish a commitment. Preserve the historical evaluator and policy for replay. A stale source or altered rendering is a proof failure, not an invitation to repair the record in place.

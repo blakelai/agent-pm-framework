@@ -122,6 +122,8 @@ fn resolve(
         ),
         "Historical review policy"
     );
+    let (meta, body) = parse_note(&current)?;
+    crate::grounding::calculations::audit(w, &meta, &body)?;
     lineage::verify_recorded_edges(w, path, &current, &p)?;
     for (source, pin) in &p.pins {
         ensure!(
@@ -377,6 +379,9 @@ pub(crate) fn prepare(w: &Workspace, p: &Packet, review: &Review) -> Result<Publ
             .iter()
             .map(|e| support(p, u.id, e))
             .collect::<Vec<_>>();
+        if let Some(proof) = crate::grounding::calculations::generated(&m, u.id) {
+            support.push(json!({"kind":"generated","proof":proof,"scope_unit":u.id-1}));
+        }
         if let Some(derivation) = p.calculation(allocation.as_ref(), a)? {
             // Retain exactly the independently reviewed applications, never
             // grant all settings authority because one premise was confirmed.

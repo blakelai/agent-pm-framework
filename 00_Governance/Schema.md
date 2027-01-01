@@ -86,3 +86,7 @@ A bare typed ID identifies the unique record even after a file rename. A file pa
 EVD is optional synthesis. Pin each declared EVD directly. Review its original bytes using exact citations or verified transitive pins. When revising a document that retains the same repository claims, follow their immutable source captures into review. Recheck the latest capture and reject changed evidence.
 
 Use `basis` for a directly used glossary, system_analysis, design, contract, accepted decision, change or issue. For decision or change authority, require an accepted outcome with an identified actor, timestamp with timezone and actual decision evidence. Its affected_records must include the consumer or its applicable direct scope. Pin each plan item as well as its parents. Identify the affected assertion and cite its supporting passage. Follow the published Question procedure for clarifications. A navigation link supplies no evidence. Preserve old notes until explicitly revised.
+
+### Conditional planning
+
+Reserve items for scheduled work. A discussion delivery_plan uses advisory_only true and one BRD parent. Optional planning_refs record the specific documents and scopes being discussed without treating them as accepted costs or commitments. Keep other open conditions visible. For derived values supply calculations and standalone slots using the Document Authoring Standard. The program owns calculation_proofs and the resulting lines. Review changes through the document submission path.

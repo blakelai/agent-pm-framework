@@ -1,0 +1,439 @@
+//! A named expression occupies a whole line. Its preceding authored unit
+//! owns applicability. Neither a citation nor a computed total assigns work.
+use super::*;
+use crate::schedule::{PEOPLE, PLANNING};
+const PROJECT: &str = "00_Governance/Project.md";
+const CALENDAR: &str = "06_Delivery/Iterations.md";
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Definition {
+    name: String,
+    role: String,
+    scope: String,
+    source: String,
+    line: usize,
+    operation: Operation,
+}
+#[derive(Serialize, Deserialize)]
+#[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
+enum Operation {
+    Capacity {
+        periods: Vec<i64>,
+    },
+    Compare {
+        periods: Vec<i64>,
+        demand: Vec<[f64; 2]>,
+    },
+    Pert {
+        optimistic: f64,
+        likely: f64,
+        pessimistic: f64,
+    },
+}
+fn round(n: f64) -> f64 {
+    (n * 100.).round() / 100.
+}
+fn balance(total: f64, demand: &[[f64; 2]]) -> Result<Value> {
+    ensure!(
+        !demand.is_empty()
+            && demand
+                .iter()
+                .all(|[l, h]| *l >= 0. && l <= h && h.is_finite()),
+        "demand needs ordered nonnegative [low,high] intervals"
+    );
+    let low = demand.iter().map(|p| p[0]).sum::<f64>();
+    let high = demand.iter().map(|p| p[1]).sum::<f64>();
+    ensure!((high * 100.).is_finite(), "Invalid demand total");
+    Ok(
+        json!({"low":low,"high":high,"balance_at_low":round(total-low),"balance_at_high":round(total-high)}),
+    )
+}
+fn pinned(w: &Workspace, m: &Value, path: &str, line: usize) -> Result<String> {
+    let data = w.read(path)?;
+    let digest = hash(data.as_bytes());
+    ensure!(
+        line > 0
+            && m["evidence_ranges"]
+                .as_array()
+                .is_some_and(|rs| rs.iter().any(|r| r["path"] == path
+                    && r["sha256"] == digest
+                    && r["start_line"].as_u64().is_some_and(|l| l <= line as u64)
+                    && r["end_line"].as_u64().is_some_and(|l| l >= line as u64))),
+        "Read and cite current {path} line {line} for calculations"
+    );
+    Ok(data)
+}
+fn label(s: &str) -> bool {
+    !s.is_empty()
+        && s.len() <= 100
+        && s.chars().all(|c| c.is_alphanumeric() || "-_ ".contains(c))
+        && s.trim() == s
+}
+fn operand(line: &str, sep: &str) -> Result<Vec<f64>> {
+    let re = regex::Regex::new(sep)?;
+    re.captures_iter(line)
+        .flat_map(|c| {
+            c.iter()
+                .skip(1)
+                .flatten()
+                .map(|m| m.as_str().parse::<f64>().context("Invalid operand"))
+                .collect::<Vec<_>>()
+        })
+        .collect()
+}
+fn evaluate(w: &Workspace, m: &Value, d: &Definition) -> Result<(Value, String)> {
+    ensure!(
+        m.get("forecast_version").is_none(),
+        "Do not combine with package forecasts"
+    );
+    ensure!(
+        label(&d.role) && label(&d.scope) && label(&d.name) && !d.name.contains(' '),
+        "Use a single identifier for name, a named scope and an exact role"
+    );
+    ensure!(
+        d.source.starts_with("01_Sources/Assets/")
+            && !d.source.starts_with("01_Sources/Assets/CLARIFICATION-")
+            && d.source.ends_with(".md")
+            && d.source
+                .trim_start_matches("01_Sources/Assets/")
+                .trim_end_matches(".md")
+                .len()
+                == 64
+            && d.source
+                .trim_start_matches("01_Sources/Assets/")
+                .trim_end_matches(".md")
+                .chars()
+                .all(|c| c.is_ascii_hexdigit()),
+        "Use a pinned original Markdown asset, not a decision, setting or report"
+    );
+    let text = pinned(w, m, &d.source, d.line)?;
+    ensure!(
+        d.source == format!("01_Sources/Assets/{}.md", hash(text.as_bytes())),
+        "Original asset hash mismatch"
+    );
+    let line = text
+        .lines()
+        .nth(d.line - 1)
+        .context("Missing source line")?;
+    ensure!(!line.trim().is_empty(), "Cite a substantive source line");
+    let mut proof = json!({"formula_version":1,"unit":"person_days","authority":"scenario_only","definition":d,"source_sha256":hash(text.as_bytes())});
+    let mut display = format!("{} · {} · {} (scenario, PD)", d.name, d.scope, d.role);
+    match &d.operation {
+        Operation::Pert {
+            optimistic: o,
+            likely: a,
+            pessimistic: p,
+        } => {
+            let cells = line
+                .trim()
+                .trim_matches('|')
+                .split('|')
+                .map(str::trim)
+                .collect::<Vec<_>>();
+            ensure!(
+                cells.len() == 5 && cells[0] == d.scope && cells[1] == d.role,
+                "Expected | scope | role | O | M | P | data at {}:{}. No matching estimate for {} / {}. Leave unestimated and reference the package for sequencing only.",
+                d.source,
+                d.line,
+                d.scope,
+                d.role
+            );
+            let actual = cells[2..]
+                .iter()
+                .map(|v| v.parse::<f64>())
+                .collect::<Result<Vec<_>, _>>()?;
+            ensure!(
+                actual == [*o, *a, *p],
+                "Estimate {}:{} expected {:?}, received {:?}",
+                d.source,
+                d.line,
+                actual,
+                [o, a, p]
+            );
+            let expected = crate::planning::pert(*o, *a, *p)?;
+            proof["expected"] = json!(expected);
+            display += &format!(" · ({o} + 4 × {a} + {p}) / 6 = {expected:.2}");
+        }
+        Operation::Capacity { periods } | Operation::Compare { periods, .. } => {
+            let project = parse_note(&w.read(PROJECT)?)?.0;
+            let project = tools::string(&project, "id")?;
+            let settings = w.read(PLANNING)?;
+            let formula = allocation::formula_line(&settings, false)
+                .context("Cite the canonical Planning capacity formula")?;
+            pinned(w, m, PLANNING, formula)?;
+            let calendar = w.read(CALENDAR)?;
+            for path in [CALENDAR, PROJECT] {
+                let first = m["evidence_ranges"]
+                    .as_array()
+                    .and_then(|rs| rs.iter().find(|r| r["path"] == path))
+                    .and_then(|r| r["start_line"].as_u64())
+                    .with_context(|| format!("Read and cite {path} for the calculation"))?;
+                pinned(w, m, path, first as usize)?;
+            }
+            let people = w.read(PEOPLE)?;
+            let (lines, rows) = crate::planning::scenario(&people, project, &calendar, &settings)?;
+            for n in lines {
+                pinned(w, m, PEOPLE, n)?;
+            }
+            let mut seen = BTreeSet::new();
+            ensure!(!periods.is_empty(), "Specify periods in calendar order");
+            let mut selected = vec![];
+            let mut total = 0.;
+            let mut end = String::new();
+            for period in periods {
+                ensure!(seen.insert(*period), "Repeated period {period}");
+                let row = rows
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .find(|v| v["period"] == *period && v["role"] == d.role)
+                    .with_context(|| {
+                        format!("No current People row for {} in period {period}", d.role)
+                    })?;
+                ensure!(
+                    tools::string(row, "start")? > end.as_str(),
+                    "Periods must follow calendar order"
+                );
+                end = tools::string(row, "end")?.into();
+                let days = row["person_days"].as_f64().context("Invalid allocation")?;
+                total += days;
+                display += &format!(" · S{period} {days:.2}");
+                selected.push(row);
+            }
+            ensure!((total * 100.).is_finite(), "Invalid period total");
+            proof["inputs"] = json!({"settings":allocation::snapshot(w),"calendar":hash(calendar.as_bytes()),"rows":selected});
+            proof["capacity"] = json!(round(total));
+            display += &format!(" · total {total:.2}");
+            if let Operation::Compare { demand, .. } = &d.operation {
+                let actual = operand(
+                    line,
+                    r"([0-9]+(?:\.[0-9]+)?)\s*[–～~-]\s*([0-9]+(?:\.[0-9]+)?)",
+                )?;
+                ensure!(
+                    actual.iter().copied().eq(demand.iter().flatten().copied()),
+                    "demand must match the complete ordered source intervals at {}:{}; found {actual:?}",
+                    d.source,
+                    d.line
+                );
+                let b = balance(total, demand)?;
+                display += &format!(
+                    " · demand {}–{} · capacity − low {:+.2} · capacity − high {:+.2}",
+                    b["low"],
+                    b["high"],
+                    b["balance_at_low"].as_f64().unwrap(),
+                    b["balance_at_high"].as_f64().unwrap()
+                );
+                proof["comparison"] = b;
+            }
+        }
+    }
+    Ok((proof, display))
+}
+
+fn compile(w: &Workspace, m: &Value, body: &str, author: bool) -> Result<(Value, String)> {
+    ensure!(
+        m.get("capacity_source").is_none() && m.get("forecast_version").is_none(),
+        "Do not mix calculation contracts"
+    );
+    let defs: Vec<Definition> = serde_json::from_value(m["calculations"].clone())
+        .context("Invalid calculations. Supply name, scope, role, source, line and operation")?;
+    ensure!((1..=32).contains(&defs.len()), "Expected 1–32 calculations");
+    let mut proofs = BTreeMap::new();
+    let mut rendered = body.to_string();
+    for d in defs {
+        let (mut p, text) =
+            evaluate(w, m, &d).with_context(|| format!("calculations.{}", d.name))?;
+        let token = format!("{{{{calc:{}}}}}", d.name);
+        let expected = if author { &token } else { &text };
+        let positions = unit_lines(&rendered)
+            .enumerate()
+            .filter(|(_, (_, l))| l == expected)
+            .map(|(i, _)| i + 1)
+            .collect::<Vec<_>>();
+        let [id] = positions.as_slice() else {
+            anyhow::bail!(
+                "calculations.{} expected exactly one full line {expected}; restore slot and resubmit",
+                d.name
+            )
+        };
+        ensure!(
+            *id > 1 && !proofs.contains_key(&d.name),
+            "{} needs a unique name and preceding authored scope line",
+            d.name
+        );
+        p["unit_id"] = json!(id);
+        p["rendered"] = json!(text);
+        if author {
+            ensure!(
+                rendered.matches(&token).count() == 1,
+                "Repeated slot {token}"
+            );
+            rendered = rendered.replace(&token, &text);
+        }
+        proofs.insert(d.name, p);
+    }
+    ensure!(!rendered.contains("{{calc:"), "Unknown calculation slot");
+    let ids = proofs
+        .values()
+        .map(|p| p["unit_id"].as_u64().unwrap())
+        .collect::<BTreeSet<_>>();
+    ensure!(
+        ids.iter().all(|i| !ids.contains(&(i - 1))),
+        "Each calculation needs its own immediately preceding scope statement"
+    );
+    Ok((json!(proofs), rendered))
+}
+pub(crate) fn render(w: &Workspace, m: &mut Value, body: &str) -> Result<String> {
+    ensure!(
+        m.get("calculation_proofs").is_none(),
+        "Omit calculation_proofs. Supply calculations and standalone slots."
+    );
+    if m.get("calculations").is_none() {
+        ensure!(!body.contains("{{calc:"), "Missing calculations");
+        return Ok(body.to_string());
+    }
+    let (proofs, text) = compile(w, m, body, true)?;
+    m["calculation_proofs"] = proofs;
+    Ok(text)
+}
+pub(crate) fn audit(w: &Workspace, m: &Value, body: &str) -> Result<()> {
+    if let Some(refs) = m.get("planning_refs") {
+        for entry in refs.as_array().context("planning_refs must be a list")? {
+            let path = tools::string(entry, "path")?;
+            let doc = crate::records::read(w, path)?;
+            ensure!(
+                entry["sha256"] == doc.hash
+                    && entry["id"].as_str() == doc.id.as_deref()
+                    && entry["version"] == doc.metadata["version"]
+                    && label(tools::string(entry, "scope")?),
+                "Planning context changed at {path}. Read again and reassess the scope"
+            );
+        }
+    }
+    if m.get("calculations").is_none() && m.get("calculation_proofs").is_none() {
+        ensure!(!body.contains("{{calc:"), "Unresolved calculation");
+        return Ok(());
+    }
+    let (proofs, _) = compile(w, m, body, false)?;
+    ensure!(
+        proofs == m["calculation_proofs"],
+        "Calculation proof or inputs changed. Restore slots, reread and resubmit."
+    );
+    Ok(())
+}
+pub(crate) fn generated(m: &Value, id: usize) -> Option<&Value> {
+    m["calculation_proofs"]
+        .as_object()?
+        .values()
+        .find(|p| p["unit_id"] == id)
+}
+/// Reconstitute the internal roster, without ever attributing a model
+/// assessment to a program result. Structural rows confer no reuse rights.
+pub(super) fn complete(packet: &Packet, review: &mut Review) -> Result<()> {
+    let m = parse_note(&packet.candidate)?.0;
+    let Some(proofs) = m.get("calculation_proofs") else {
+        return Ok(());
+    };
+    for p in proofs
+        .as_object()
+        .context("Missing calculation evidence")?
+        .values()
+    {
+        let id = p["unit_id"].as_u64().context("Missing generated unit")? as usize;
+        ensure!(
+            id > 1
+                && packet
+                    .units
+                    .get(id - 1)
+                    .is_some_and(|u| p["rendered"] == u.text),
+            "Invalid calculation location"
+        );
+        ensure!(
+            !review.assessments.iter().any(|a| a.unit_id == id),
+            "Unit {id} is a read-only calculation. Review applicability at unit {}",
+            id - 1
+        );
+        if matches!(review.decision, Decision::Supported) {
+            let def = &p["definition"];
+            let line = def["line"].as_u64().context("Missing input line")? as usize;
+            let a = review
+                .assessments
+                .iter()
+                .find(|a| a.unit_id == id - 1)
+                .context("Missing calculation scope assessment")?;
+            ensure!(
+                a.classification == Classification::Supported
+                    && a.evidence.iter().any(|e| e.path == def["source"]
+                        && e.start_line.is_some_and(|n| n <= line)
+                        && e.end_line.is_some_and(|n| n >= line)
+                        && packet.original_quote(e)),
+                "Unit {} must support calculation {} applicability with {} line {}",
+                id - 1,
+                def["name"],
+                def["source"],
+                line
+            );
+        }
+        review.assessments.push(Assessment {
+            unit_id: id,
+            classification: Classification::Structural,
+            rationale: "Program calculation. See the verified definition and scope unit.".into(),
+            applies_decisions: vec![],
+            evidence: vec![],
+        });
+    }
+    review.assessments.sort_by_key(|a| a.unit_id);
+    Ok(())
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn source(text: &str) -> (tempfile::TempDir, Workspace, Value, String) {
+        let d = tempfile::tempdir().unwrap();
+        let w = Workspace::at(d.path().to_path_buf());
+        let sha = hash(text.as_bytes());
+        let path = format!("01_Sources/Assets/{sha}.md");
+        crate::workspace::atomic_write(&w.path(&path).unwrap(), text.as_bytes()).unwrap();
+        let m = json!({"type":"delivery_plan","evidence_ranges":[{"path":path,"sha256":sha,"start_line":1,"end_line":2}]});
+        (d, w, m, path)
+    }
+    #[test]
+    fn subset_has_its_own_estimate_or_stays_unknown() -> Result<()> {
+        for scope in ["first", "first and reprint"] {
+            let (_d, w, mut m, path) = source(&format!(
+                "| {scope} | dev | 1 | 2 | 3 |\n| {scope} | QA | 0.5 | 1 | 1.5 |"
+            ));
+            m["calculations"] = json!([{"name":"build","role":"dev","scope":"first","source":path,"line":1,"operation":{"op":"pert","optimistic":1,"likely":2,"pessimistic":3}},{"name":"verify","role":"QA","scope":"first","source":path,"line":2,"operation":{"op":"pert","optimistic":0.5,"likely":1,"pessimistic":1.5}}]);
+            let result = render(
+                &w,
+                &mut m,
+                "First print only.\n{{calc:build}}\nTest first print.\n{{calc:verify}}\nReprint has no estimate.",
+            );
+            if scope != "first" {
+                assert!(result.is_err());
+                continue;
+            }
+            let body = result?;
+            assert!(body.contains("= 2.00") && body.contains("= 1.00"));
+            audit(&w, &m, &body)?;
+            assert!(audit(&w, &m, &body.replace("2.00", "0.00")).is_err());
+            m["evidence_ranges"][0]["end_line"] = json!(1);
+            assert!(audit(&w, &m, &body).is_err());
+        }
+        Ok(())
+    }
+    #[test]
+    fn signed_balances_use_named_operands() {
+        let b = balance(
+            80.58,
+            &[[12., 18.], [18., 26.], [10., 16.], [8., 14.], [8., 15.]],
+        )
+        .unwrap();
+        assert_eq!(
+            b,
+            json!({"low":56.0,"high":89.0,"balance_at_low":24.58,"balance_at_high":-8.42})
+        );
+        assert!(balance(3., &[[2., 1.]]).is_err());
+    }
+}

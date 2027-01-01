@@ -93,7 +93,7 @@ impl Packet {
         }
         // A numerical business decision can stand on its own verified
         // conclusion. It cannot supply a person-day calculation.
-        if matches!(self.authoring_version, Some(10 | STANDARD_VERSION))
+        if matches!(self.authoring_version, Some(10 | 11 | STANDARD_VERSION))
             && !applies
             && !units::has_measure(&unit.text)
             && a.evidence.iter().any(|e| {
@@ -180,7 +180,7 @@ impl Packet {
         allocation: Option<&Allocation>,
         a: &Assessment,
     ) -> Result<Option<Value>> {
-        if !matches!(self.authoring_version, Some(9 | 10 | STANDARD_VERSION)) {
+        if !matches!(self.authoring_version, Some(9 | 10 | 11 | STANDARD_VERSION)) {
             return self.historical_units(allocation, a);
         }
         if a.classification != Classification::Supported
@@ -196,10 +196,42 @@ impl Packet {
         let ranges = demand_ranges(self, &a.evidence);
         let mut grants = self.input_grants();
         grants.retain(|id, _| a.applies_decisions.contains(id));
+        if self.authoring_version == Some(STANDARD_VERSION) {
+            self.check_jurisdiction(&grants)?;
+            let meta = parse_note(&self.candidate)?.0;
+            if let Some(proof) = calculations::generated(&meta, a.unit_id + 1) {
+                if !grants.is_empty() {
+                    ensure!(
+                        proof["inputs"]["settings"].as_str() == self.planning_revision.as_deref()
+                            && self.planning_revision.is_some(),
+                        "Allocation confirmation does not match this calculation"
+                    );
+                }
+                let mut result = proof.clone();
+                result["input_grants"] = json!(grants);
+                return Ok(Some(result));
+            }
+            // Settings prose can describe assumptions, dates, fractions and row
+            // numbers. It cannot mint a day result. Never infer operand order.
+            if a.evidence
+                .iter()
+                .any(|e| matches!(e.path.as_str(), PEOPLE | PLANNING))
+            {
+                static RESULT: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+                    regex::Regex::new(r"(?i)[0-9]\s*(?:人日|PD\b|person.days?)").unwrap()
+                });
+                ensure!(
+                    !RESULT.is_match(&unit.text),
+                    "Allocation unit {}: use a named calculation slot for derived person-days. Cite independent demand separately",
+                    a.unit_id
+                );
+                return Ok(None);
+            }
+        }
         let basis = self.basis(unit, a, &ranges, !grants.is_empty());
         // Bind the grant even if the author omitted every calculation input.
         // A qualitative choice grounded in the settings is also revision-bound.
-        if matches!(self.authoring_version, Some(10 | STANDARD_VERSION))
+        if matches!(self.authoring_version, Some(10 | 11 | STANDARD_VERSION))
             || matches!(basis, Basis::Allocation | Basis::Comparison)
             || a.evidence
                 .iter()

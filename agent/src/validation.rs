@@ -1315,6 +1315,11 @@ fn inspect_record(
     let m = &d.metadata;
     let kind = d.kind.as_str();
     findings.check(
+        "CALCULATION",
+        &d.path,
+        crate::grounding::calculations::audit(&records.workspace, m, &d.body),
+    );
+    findings.check(
         "EXTRACTION_PROVENANCE",
         &d.path,
         crate::source_navigation::check_extracted_ranges(&records.workspace, m),

@@ -3446,12 +3446,12 @@ async fn ordinary_chat_brd_separates_open_choices_from_unsupported_decisions() {
                 packet.authoring_sha256,
                 Some(workspace::hash(selected.as_bytes()))
             );
-            assert_eq!(packet.authoring_version, Some(11));
+            assert_eq!(packet.authoring_version, Some(12));
             let mut stale = packet.clone();
             stale.authoring_version = Some(2);
             assert!(stale.fingerprint().is_err());
             let policy = packet.policy();
-            assert!(policy.contains("Document Authoring Standard v11"));
+            assert!(policy.contains("Document Authoring Standard v12"));
             server.abort();
         }
     }

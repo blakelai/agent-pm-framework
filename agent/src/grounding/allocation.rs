@@ -26,7 +26,7 @@ fn input_digest(project: &str, people: &str, planning: &str) -> String {
 const RULE: &str = "- Capacity equals `(FTE * Workdays - Absence) * Focus * (1 - Reserve)`. Absence is allocated person-days. Count each allowance once.";
 const FORMULA: &str = "(FTE * Workdays - Absence) * Focus * (1 - Reserve)";
 
-fn formula_line(text: &str, legacy_v6: bool) -> Option<usize> {
+pub(super) fn formula_line(text: &str, legacy_v6: bool) -> Option<usize> {
     let mut rules = text
         .lines()
         .enumerate()
@@ -57,7 +57,7 @@ impl Packet {
     pub(crate) fn allocation(&self, m: &Value) -> Option<Allocation> {
         if !matches!(
             self.authoring_version,
-            Some(6 | 7 | 8 | 9 | 10 | STANDARD_VERSION)
+            Some(6 | 7 | 8 | 9 | 10 | 11 | STANDARD_VERSION)
         ) || !matches!(m["type"].as_str(), Some("plan" | "delivery_plan"))
             || m.get("capacity_source").is_some()
             || m.get("forecast_version").is_some()
@@ -91,23 +91,27 @@ impl Packet {
             "project_sha256":project.sha256,"authority":"scenario_only_without_independent_confirmation"});
         if matches!(
             self.authoring_version,
-            Some(7 | 8 | 9 | 10 | STANDARD_VERSION)
+            Some(7 | 8 | 9 | 10 | 11 | STANDARD_VERSION)
         ) {
             data["input_sha256"] = json!(input_digest(&project.sha256, &p.sha256, &f.sha256));
         }
-        let units = if matches!(self.authoring_version, Some(8 | 9 | 10 | STANDARD_VERSION)) {
+        let units = if matches!(self.authoring_version, Some(8..=11)) {
             let units = units::bind(self, &data["values"]);
             data["units"] = json!(units.values().collect::<Vec<_>>());
             units
         } else {
             BTreeMap::new()
         };
-        if matches!(self.authoring_version, Some(9 | 10 | STANDARD_VERSION)) {
+        if matches!(self.authoring_version, Some(9 | 10 | 11 | STANDARD_VERSION)) {
             data["formula_version"] = json!("allocation_capacity/v1");
             data["balance_convention"] = json!(
                 "capacity minus demand in person_days. Positive is surplus, negative is shortfall."
             );
-            data["comparisons"] = units::comparisons(&units, &data["values"]);
+            if self.authoring_version == Some(STANDARD_VERSION) {
+                data["verified_results"] = m["calculation_proofs"].clone();
+            } else {
+                data["comparisons"] = units::comparisons(&units, &data["values"]);
+            }
         }
         Some(Allocation {
             units,

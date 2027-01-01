@@ -59,6 +59,27 @@ impl Session {
         ] {
             ensure!(meta.get(k).is_none(), "Omit managed property {k}")
         }
+        if let Some(items) = meta.get_mut("planning_refs") {
+            for item in items
+                .as_array_mut()
+                .context("planning_refs needs [{source_ref, scope}]")?
+            {
+                let p = pin(tools::string(item, "source_ref")?)?;
+                ensure!(
+                    p.path != path,
+                    "Planning reference cannot be its own target"
+                );
+                let record = crate::records::read(w, &p.path)?;
+                let id = record
+                    .id
+                    .context("Use an identified document as planning context")?;
+                *item = json!({"id":id,"path":p.path,"version":record.metadata["version"],"sha256":p.sha256,"scope":tools::string(item,"scope")?,"use":"context_only"});
+            }
+        }
+        ensure!(
+            meta["advisory_only"] != true || meta["items"].as_array().is_none_or(Vec::is_empty),
+            "items schedules work. Omit items for an advisory draft. For sequencing only, move document references to planning_refs: [{{source_ref, scope}}]. Cite original scoped estimates separately."
+        );
         let mut ranges = BTreeMap::new();
         let mut citations = BTreeMap::new();
         let mut resolved = std::collections::BTreeSet::new();
@@ -121,6 +142,7 @@ impl Session {
             }
         }
         meta["evidence_ranges"] = json!(ranges.into_values().collect::<Vec<_>>());
+        let body = grounding::calculations::render(w, &mut meta, &body)?;
         Ok(
             json!({"path":path,"content":note(meta,&body)?,"citations":citations.into_values().collect::<Vec<_>>(),"expected_hash":expected}),
         )

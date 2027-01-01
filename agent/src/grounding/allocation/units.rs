@@ -326,7 +326,7 @@ type: plan
 
 A, total 9 PD";
         let packet: Packet = serde_json::from_value(json!({
-            "authoring_version":STANDARD_VERSION, "document_language":"en",
+            "authoring_version":11, "document_language":"en",
             "path":"plan.md","candidate_sha256":hash(candidate.as_bytes()),
             "candidate":candidate,"sources":[],"units":review_units(candidate).unwrap()
         }))
