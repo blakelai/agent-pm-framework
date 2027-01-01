@@ -379,7 +379,16 @@ impl Execution<'_> {
             .iter()
             .chain(self.rt.mcp.specs())
             .find(|v| v.name == name)
-            .context("Unavailable tool")?;
+            .with_context(|| {
+                format!(
+                    "Unavailable tool. Choose an advertised tool: {}. Follow its argument schema.",
+                    specs
+                        .iter()
+                        .map(|s| s.name.as_str())
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                )
+            })?;
         tools::validate_arguments(&spec.parameters, &a)?;
         let w = &self.rt.workspace;
         Ok(Some(match name {
@@ -395,10 +404,10 @@ impl Execution<'_> {
                 json!({"status":"updated","steps":steps})
             }
             "search" => discovery::search(w, &a).await?,
-            "read" if a["target"]["kind"] == "skill" => self
+            contract::READ if a["target"]["kind"] == "skill" => self
                 .s
                 .activate_method(w, tools::string(&a["target"], "name")?)?,
-            "read" => discovery::read(w, self.s, &a).await?,
+            contract::READ => discovery::read(w, self.s, &a).await?,
             "ask_clarification" => return self.ask(&a),
             "propose_decision" => return self.publish(&a),
             "write_draft" => return self.write(&a).await,

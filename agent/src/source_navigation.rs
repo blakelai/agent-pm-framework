@@ -336,7 +336,7 @@ pub fn list(w: &Workspace, args: &Value) -> Result<Value> {
                 files.push(json!({"path":format!("03_Systems/Snapshots/{sid}/files/{path}"),"source_path":path,"kind":"snapshot_file","sha256":sha}));
             }
         }
-        _ => anyhow::bail!("Choose a source or repository ID from list_source_files"),
+        _ => anyhow::bail!("Choose a registered source or repository ID from the source inventory"),
     }
     files.retain(|f| {
         f["source_path"]

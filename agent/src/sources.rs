@@ -834,7 +834,7 @@ pub fn evidence(records: &Records, input: Evidence<'_>) -> Result<Value> {
                 );
             }
             bail!(
-                "--source requires a unique SRC-… note ID, not an asset path. Inspect list_source_files first."
+                "--source requires a unique SRC-… note ID, not an asset path. Inspect the source inventory first."
             );
         }
         let d = records.by_id(source)?;

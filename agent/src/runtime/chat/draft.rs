@@ -58,13 +58,16 @@ impl Session {
                 .as_str()
                 .or(item["decision_ref"].as_str())
             {
-                let h = chat
-                    .references
-                    .get(key)
-                    .context("Unknown evidence or decision handle. Read again.")?;
-                for (source, digest, first, last) in
-                    h.expand(w, &path, &meta, item.get("decision_ref").is_some())?
-                {
+                let decision = item.get("decision_ref").is_some();
+                let h = chat.references.get(key).with_context(|| {
+                    let read = contract::READ;
+                    if decision {
+                        format!("Unknown decision_ref. Call {read} on the full published Question and copy its current decision_ref.")
+                    } else {
+                        format!("Unknown evidence_ref. Call {read} on the parent and copy evidence_ref from a supported claim. For an EVD ID, use it as the target and cite source_ref with start_line and end_line for both the record and its original.")
+                    }
+                })?;
+                for (source, digest, first, last) in h.expand(w, &path, &meta, decision)? {
                     let version = parse_note(&w.read(&source)?)
                         .ok()
                         .map(|p| p.0["version"].clone());
@@ -103,7 +106,11 @@ impl Execution<'_> {
         let args = self.s.draft_args(w, wire)?;
         let path = tools::string(&args, "path")?;
         let (meta, _) = parse_note(tools::string(&args, "content")?)?;
-        if let Some(feedback) = source_refs::evidence_feedback(w, &args, &meta, None)? {
+        if let Some(mut feedback) = source_refs::missing_evidence(w, &args, &meta, None)? {
+            feedback["error"] = json!(format!(
+                include_str!("../../../resources/prompts/task/missing-citations.md"),
+                read = contract::READ
+            ));
             return Ok(Some(json!({"status":"rejected","findings":[feedback]})));
         }
         let identity = (

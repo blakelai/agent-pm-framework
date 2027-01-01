@@ -470,7 +470,7 @@ fn check_question_links(
             && records::read(w, target)?.kind == "question"
         {
             anyhow::bail!(
-                "Existing local Question linked without a pinned citation: {target}. Cite its read_document source_ref. An open question is not an answer. For a published decision, also read and cite the verified conclusion section. Use read_document to inspect this record and retry with its current path and SHA256 alongside the original sources. The operator need not supply the file. Its scope, answer and resolution still require separate evidence."
+                "Existing local Question linked without a pinned citation: {target}. Read this path and cite the current Question alongside the original sources. An open Question is not an answer. For a published decision, include its verified conclusion within scope."
             );
         }
     }
@@ -529,7 +529,7 @@ fn check_upstream_pins(
                 .sources
                 .iter()
                 .any(|s| s.path == target.path && s.sha256 == target.hash),
-            "Read the existing upstream {kind} at {} with expected_sha256 {} and include its version in citations before retrying.",
+            "Read and cite the current upstream {kind} at {} (SHA256 {}).",
             target.path,
             target.hash
         );

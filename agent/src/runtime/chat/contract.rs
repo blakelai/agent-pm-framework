@@ -1,6 +1,8 @@
 use super::*;
 use crate::pm_command;
 use clap::CommandFactory;
+pub(super) const READ: &str = "read";
+
 fn object(fields: Value, required: &[&str]) -> Value {
     json!({"type":"object","properties":fields,"required":required,"additionalProperties":false})
 }
@@ -192,7 +194,7 @@ impl State {
         );
         let locator = object(json!({"path":text(),"sha256":text()}), &["path", "sha256"]);
         let mut read = tools::spec(
-            "read",
+            READ,
             tool_text!(chat.read),
             json!({"target":{"anyOf":[text(),locator,skill]},"start_line":line,"end_line":line}),
             &["target"],

@@ -210,9 +210,26 @@ pub(super) fn metadata_feedback(w: &Workspace, args: &Value, text: &str) -> Resu
     Ok(None)
 }
 
+// The legacy adapter accepts raw pins and has its own document reader.
+pub(super) fn evidence_feedback(
+    w: &Workspace,
+    args: &Value,
+    meta: &Value,
+    selected: Option<&crate::records::Records>,
+) -> Result<Option<Value>> {
+    Ok(
+        missing_evidence(w, args, meta, selected)?.map(|mut feedback| {
+            feedback["error"] = json!(include_str!(
+                "../../resources/prompts/task/legacy-missing-citations.md"
+            ));
+            feedback
+        }),
+    )
+}
+
 /// Return repair data for a new draft submission. A typed link is not a
 /// citation. Never alter the author's pins or mint a read receipt here.
-pub(super) fn evidence_feedback(
+pub(super) fn missing_evidence(
     w: &Workspace,
     args: &Value,
     meta: &Value,
@@ -357,7 +374,6 @@ pub(super) fn evidence_feedback(
         return Ok(None);
     }
     Ok(Some(json!({
-        "error":include_str!("../../resources/prompts/task/missing-citations.md"),
         "missing_citations":missing,
         "archive_evidence":archives,
         "stale_citations":stale,

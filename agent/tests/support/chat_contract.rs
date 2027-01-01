@@ -1,3 +1,5 @@
+#[path = "tool_guidance.rs"]
+mod tool_guidance;
 use super::author_guidance::{configure_chat, instructions};
 use super::*;
 fn respond(w: &Workspace, id: &str, response: Value) -> tokio::process::Command {
@@ -410,6 +412,7 @@ async fn ordinary_chat_ranges_review_and_unchanged() {
         }
         let mut reviews = 0;
         for req in requests.lock().unwrap().iter() {
+            tool_guidance::check(req);
             if req["tools"].to_string().contains("submit_grounding_review") {
                 reviews += 1;
                 let input = req
@@ -495,6 +498,7 @@ async fn ordinary_chat_capture_review_publish() {
         assert_eq!(answer["answer"], "No, only for reprint");
         assert_eq!(answer["scope"], "Allow missing numbers on reprint?");
         let check_capture = |request: &Value| {
+            tool_guidance::check(request);
             let wire = request.to_string();
             assert!(!wire.contains("resolve_clarification"));
             assert_eq!(wire.matches("No, only for reprint").count(), 1);
@@ -3798,6 +3802,9 @@ async fn ordinary_chat_coordinate_repair_is_bounded_and_audited() {
                 .await
                 .unwrap();
             let s = load();
+            for req in requests.lock().unwrap().iter() {
+                tool_guidance::check(req);
+            }
             assert_eq!(
                 s.draft_reviews.len(),
                 if matches!(mode, "repair" | "exhaust" | "fields_only") {
@@ -4481,6 +4488,7 @@ async fn ordinary_chat_skill_selection_survives_input_and_reopen() {
         let seen = requests.lock().unwrap();
         assert_eq!(seen.len(), 10);
         for (i, req) in seen.iter().enumerate() {
+            tool_guidance::check(req);
             let prompt = instructions(req);
             assert!(
                 prompt

@@ -1,0 +1,350 @@
+//! Check instructions owned by the application. Never interpret a transcript,
+//! candidate, user quotation or provider-supplied field as a tool directive.
+use super::*;
+use std::collections::BTreeSet;
+
+fn unavailable<'a>(text: &'a str, offered: &BTreeSet<&str>) -> Option<&'a str> {
+    // Explicit tool directives can also introduce names never registered here.
+    static CALL: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(r"(?i)\b(?:call|invoke|run tool|use tool|retry with|via tool)\s+[`']?([a-z][a-z0-9_]*)\b").unwrap()
+    });
+    static FUNCTIONS: std::sync::LazyLock<BTreeSet<String>> = std::sync::LazyLock::new(|| {
+        tools::specs()
+            .into_iter()
+            .map(|s| s.name)
+            .chain(
+                [
+                    "resolve_clarification",
+                    "create_task",
+                    "update_task",
+                    "delegate_research",
+                    "submit_grounding_review",
+                    "propose_decision",
+                    "update_plan",
+                    "ask_clarification",
+                ]
+                .map(String::from),
+            )
+            .collect()
+    });
+    text.split(|c: char| !c.is_ascii_alphanumeric() && c != '_')
+        .filter(|w| w.contains('_') && FUNCTIONS.contains(*w))
+        .chain(CALL.captures_iter(text).map(|c| c.get(1).unwrap().as_str()))
+        .find(|w| !offered.contains(w))
+}
+fn specs(req: &Value) -> impl Iterator<Item = &Value> {
+    req["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|s| s.get("function").unwrap_or(s))
+}
+
+pub(super) fn check(req: &Value) {
+    let names = specs(req)
+        .map(|s| s["name"].as_str().unwrap())
+        .collect::<BTreeSet<_>>();
+    let verify = |s: &str| {
+        assert_eq!(unavailable(s, &names), None, "tool guidance for {names:?}");
+        if names.contains("read") && !names.contains("read_document") {
+            assert!(
+                !s.contains("expected_sha256"),
+                "legacy argument in Chat guidance"
+            );
+        }
+    };
+    verify(instructions(req));
+    for t in specs(req) {
+        verify(&t.to_string());
+    }
+    for m in req
+        .get("input")
+        .unwrap_or(&req["messages"])
+        .as_array()
+        .unwrap()
+    {
+        if matches!(m["role"].as_str(), Some("developer" | "system")) {
+            verify(m["content"].as_str().unwrap_or_default());
+        }
+        if m["role"] == "tool" || m["type"] == "function_call_output" {
+            let Some(output) = m.get("output").unwrap_or(&m["content"]).as_str() else {
+                continue;
+            };
+            if let Ok(result) = serde_json::from_str::<Value>(output)
+                && result["status"] == "rejected"
+            {
+                for f in result["findings"].as_array().unwrap() {
+                    for key in ["error", "reason", "repair"] {
+                        if let Some(s) = f[key].as_str() {
+                            verify(s)
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+#[test]
+fn instructions_are_scoped_to_the_recipient() {
+    let reviewer = BTreeSet::from(["submit_grounding_review"]);
+    assert_eq!(
+        unavailable("Call read for the original", &reviewer),
+        Some("read")
+    );
+    let author = BTreeSet::from(["read", "write_draft"]);
+    for (text, name) in [
+        ("Use read_document on the path", "read_document"),
+        (
+            "Inspect it with resolve_clarification.",
+            "resolve_clarification",
+        ),
+        ("Call phantom_tool now", "phantom_tool"),
+        ("Invoke submit_grounding_review", "submit_grounding_review"),
+    ] {
+        assert_eq!(unavailable(text, &author), Some(name));
+    }
+    assert_eq!(unavailable("Call submit_grounding_review", &reviewer), None);
+    assert_eq!(
+        unavailable(
+            "Use read_document on the path",
+            &BTreeSet::from(["read_document"])
+        ),
+        None
+    );
+    assert_eq!(
+        unavailable("Read the source_ref with read. Run pm validate.", &author),
+        None
+    );
+}
+#[test]
+#[should_panic(expected = "tool guidance")]
+fn dangling_tool_in_rendered_recovery_is_detected() {
+    let error =
+        json!({"status":"rejected","findings":[{"repair":"Call future_lookup on the original"}]});
+    check(
+        &json!({"tools":[{"name":"read"}],"instructions":"Inspect the source.",
+        "input":[{"type":"function_call_output","output":error.to_string()}]}),
+    );
+}
+
+#[tokio::test]
+async fn recovery_uses_the_advertised_read_schema() {
+    for protocol in [Protocol::Responses, Protocol::ChatCompletions] {
+        let (_dir, w) = fixture();
+        let src = "01_Sources/Assets/request.md";
+        atomic_write(&w.path(src).unwrap(), b"Print receipts.").unwrap();
+        register_fixture_source(&w, src);
+        let flags = [
+            "--id",
+            "EVD-ENTRY",
+            "--claim",
+            "Print",
+            "--source",
+            "SRC-REG",
+            "--locator",
+            "line 1",
+        ]
+        .map(String::from);
+        assert_eq!(
+            tools::run_pm(&w, "evidence", &flags).await.unwrap()["exit_code"],
+            0
+        );
+        let target = "04_Requirements/BRD-TEST.md";
+        let content=note(json!({"id":"BRD-TEST","type":"brd","doc_status":"draft","language":w.language().unwrap(),"title":"Print","evidence":["EVD-ENTRY"]}),"# Print").unwrap();
+        let reply = |id, name, args| fixture_reply(&protocol, "", vec![call(0, id, name, args)]);
+        let write = |citations: Value| json!({"target":target,"base_ref":null,"content":content,"citations":citations});
+        let done = || fixture_reply(&protocol, "Done", vec![]);
+        let (url, q, wire, server) = server(vec![
+            reply("missing", "write_draft", write(json!([]))),
+            done(),
+        ])
+        .await;
+        configure_chat(&w, url, &protocol);
+        let store = store::Store::open(&w.path(".pm-agent/runtime.sqlite3").unwrap()).unwrap();
+        let out = json_chat(&w)
+            .arg("Check the evidence")
+            .output()
+            .await
+            .unwrap();
+        assert!(out.status.success(), "{out:?}");
+        let id = store.sessions().unwrap()[0].0.clone();
+        let load = || chat_receipts(&store.load::<Session>(&id).unwrap());
+        let request = wire.lock().unwrap()[1].clone();
+        check(&request);
+        let names = specs(&request)
+            .map(|s| s["name"].as_str().unwrap())
+            .collect::<BTreeSet<_>>();
+        let catalog = pm_agent::skills::Catalog::discover(&w).unwrap();
+        assert!(catalog.skills.contains_key("pm-workflow"));
+        for file in catalog.skills.values().flat_map(|s| &s.stamp.files) {
+            let body = w.read(&file.path).unwrap();
+            assert_eq!(unavailable(&body, &names), None, "{}", file.path);
+        }
+
+        let result = request
+            .get("input")
+            .unwrap_or(&request["messages"])
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|m| m["role"] == "tool" || m["type"] == "function_call_output")
+            .unwrap();
+        let receipt: Value = serde_json::from_str(
+            result
+                .get("output")
+                .unwrap_or(&result["content"])
+                .as_str()
+                .unwrap(),
+        )
+        .unwrap();
+        let finding = &receipt["findings"][0];
+        assert_eq!(finding, &load()[0]["findings"][0]);
+        assert!(
+            finding["error"].as_str().unwrap().contains("target"),
+            "{finding}"
+        );
+        let pins = finding["missing_citations"].as_array().unwrap();
+        assert_eq!(pins.len(), 2);
+        q.lock().unwrap().extend([
+            reply("old", "read_document", json!({"path":src})),
+            reply("removed", "resolve_clarification", json!({})),
+            reply(
+                "wrong",
+                "write_draft",
+                write(json!([{"evidence_ref":"EVD-ENTRY"}])),
+            ),
+            reply("a", "read", json!({"target":pins[0]})),
+            reply("b", "read", json!({"target":pins[1]})),
+            done(),
+        ]);
+        let out = json_chat(&w)
+            .args(["--session", &id, "Check the references"])
+            .output()
+            .await
+            .unwrap();
+        assert!(out.status.success(), "{out:?}");
+        let r = load();
+        for e in &r[1..3] {
+            assert_eq!(e["status"], "rejected");
+            assert!(
+                e["findings"][0]["reason"]
+                    .as_str()
+                    .unwrap()
+                    .contains("read"),
+                "{e}"
+            );
+        }
+        assert!(
+            r[3].to_string().contains("evidence_ref") && r[3].to_string().contains("source_ref"),
+            "{:?}",
+            r[3]
+        );
+        for (result, pin) in r[4..].iter().zip(pins) {
+            assert_eq!(result["document"]["path"], pin["path"], "{result}");
+            assert!(result["source_ref"].is_string());
+        }
+        assert_eq!(r.len(), 6);
+        assert!(w.read(target).is_err());
+        let citations=r[4..].iter().map(|v|json!({"source_ref":v["source_ref"],"start_line":v["range"]["start_line"],"end_line":v["range"]["end_line"]})).collect::<Vec<_>>();
+        let mut bad = pins[0].clone();
+        bad["sha256"] = json!("0".repeat(64));
+        let mut outside = citations.clone();
+        outside[0]["end_line"] = json!(outside[0]["end_line"].as_u64().unwrap() + 1);
+        let review = json!({"checked_sources":pins.iter().map(|p|&p["path"]).collect::<Vec<_>>(),"assessments":assessment_values(&content,src,"Print receipts."),"findings":[]});
+        q.lock().unwrap().extend([
+            reply("hash", "read", json!({"target":bad})),
+            reply("bounds", "write_draft", write(json!(outside))),
+            reply("fixed", "write_draft", write(json!(citations))),
+            reply("review", "submit_grounding_review", review),
+            done(),
+        ]);
+        let out = json_chat(&w)
+            .args([
+                "--preview-drafts",
+                "--session",
+                &id,
+                "Submit the corrected citations",
+            ])
+            .output()
+            .await
+            .unwrap();
+        let r = load();
+        assert_eq!(r[6]["status"], "rejected", "{:?}", r[6]);
+        assert!(
+            r[7].to_string().contains("Citation outside read range"),
+            "{:?}",
+            r[7]
+        );
+        assert!(
+            store.load::<Session>(&id).unwrap().draft_preview.is_some(),
+            "{out:?} {:?}",
+            r.last()
+        );
+        assert!(w.read(target).is_err());
+        let _ = respond(&w, &id, json!({"action":"approve"}))
+            .output()
+            .await
+            .unwrap();
+        assert_eq!(load().last().unwrap()["status"], "saved");
+        assert!(w.read(target).is_ok());
+        let req = wire.lock().unwrap();
+        assert_eq!(req.len(), 13);
+        for request in req.iter() {
+            check(request);
+        }
+        server.abort();
+    }
+}
+#[tokio::test]
+async fn archive_repair_points_to_readable_extraction() {
+    for protocol in [Protocol::Responses, Protocol::ChatCompletions] {
+        let (_dir, w) = fixture();
+        let (binary, _, text) = import_docx(&w, "EVD-DOC").await;
+        let target = "04_Requirements/BRD-ARCHIVE.md";
+        let content=note(json!({"id":"BRD-ARCHIVE","type":"brd","doc_status":"draft","language":w.language().unwrap(),"title":"Archive","evidence":["EVD-DOC"]}),"# Archive").unwrap();
+        let reply = |id, name, args| fixture_reply(&protocol, "", vec![call(0, id, name, args)]);
+        let done = || fixture_reply(&protocol, "Done", vec![]);
+        let (url,q,wire,server)=server(vec![
+            reply("source","search",json!({"query":"","scope":"source","filters":{"source_id":text.rsplit('/').next().unwrap().trim_end_matches(".md")}})),
+            reply("missing","write_draft",json!({"target":target,"base_ref":null,"content":content,"citations":[]})),done()
+        ]).await;
+        configure_chat(&w, url, &protocol);
+        let store = store::Store::open(&w.path(".pm-agent/runtime.sqlite3").unwrap()).unwrap();
+        let out = json_chat(&w)
+            .arg("Inspect a document")
+            .output()
+            .await
+            .unwrap();
+        assert!(out.status.success(), "{out:?}");
+        let id = store.sessions().unwrap()[0].0.clone();
+        let load = || chat_receipts(&store.load::<Session>(&id).unwrap());
+        let r = load();
+        assert_eq!(r[0]["status"], "ok");
+        assert!(r[0].get("next_step").is_none());
+        let f = &r[1]["findings"][0];
+        assert_eq!(f["archive_evidence"][0]["original"]["path"], binary);
+        let extraction = &f["archive_evidence"][0]["extraction"];
+        assert_eq!(extraction["path"], text);
+        assert!(f["error"].as_str().unwrap().contains("extraction"));
+        assert!(
+            !f.to_string()
+                .contains("cite the verified binary pin directly")
+        );
+        q.lock()
+            .unwrap()
+            .extend([reply("text", "read", json!({"target":extraction})), done()]);
+        let _ = json_chat(&w)
+            .args(["--session", &id, "Inspect the extraction"])
+            .output()
+            .await
+            .unwrap();
+        let r = load();
+        assert_eq!(r[2]["document"]["path"], text, "{:?}", r[2]);
+        assert!(r[2]["source_ref"].is_string());
+        assert!(w.read(target).is_err());
+        for request in wire.lock().unwrap().iter() {
+            check(request);
+        }
+        server.abort();
+    }
+}
