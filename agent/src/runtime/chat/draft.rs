@@ -34,7 +34,8 @@ impl Session {
             );
             Some(&base.sha256)
         };
-        let (mut meta, body) = if chat.native {
+        let native_markdown = chat.native && wire.get("metadata").is_none();
+        let (mut meta, body) = if native_markdown {
             parse_note(tools::string(wire, "content")?)?
         } else {
             authoring::compile(chat, w, &path, wire, expected)?
@@ -57,24 +58,20 @@ impl Session {
         ] {
             ensure!(meta.get(k).is_none(), "Omit managed property {k}")
         }
-        if chat.native
-            && let Some(items) = meta.get_mut("planning_refs")
-        {
-            for item in items
+        if native_markdown && let Some(items) = meta.get_mut("planning_refs") {
+            for row in items
                 .as_array_mut()
-                .context("planning_refs needs [{source_ref, scope}]")?
+                .context("Expected a list of planning references")?
             {
-                let p = pin(tools::string(item, "source_ref")?)?;
-                ensure!(
-                    p.path != path,
-                    "Planning reference cannot be its own target"
-                );
-                let record = crate::records::read(w, &p.path)?;
-                let id = record
-                    .id
-                    .context("Use an identified document as planning context")?;
-                *item = json!({"id":id,"path":p.path,"version":record.metadata["version"],"sha256":p.sha256,"scope":tools::string(item,"scope")?,"use":"context_only"});
+                if let Some(scope) = row.as_object_mut().and_then(|m| m.remove("scope")) {
+                    ensure!(
+                        row.get("description").is_none(),
+                        "Supply only one planning description"
+                    );
+                    row["description"] = scope;
+                }
             }
+            *items = authoring::resolve(chat, w, &path, "planning_refs", items)?;
         }
         ensure!(
             meta["advisory_only"] != true || meta["items"].as_array().is_none_or(Vec::is_empty),

@@ -721,3 +721,26 @@ mod tests {
         assert!(balance(3., &[[2., 1.]]).is_err());
     }
 }
+
+#[cfg(test)]
+mod row_tests {
+    use super::*;
+    #[test]
+    fn row_selection_preserves_scope_and_package_granularity() -> Result<()> {
+        let scope =
+            "首印（僅第一階段）～尚未確認重印方式，條件及工作範圍保留給下一次會議討論。".repeat(2);
+        assert!(description(&scope));
+        assert!(!description("bad\nline"));
+        let value = estimate(&format!("| {scope} | 測試 | 0.5 | 1 | 1.5 |"), "asset", 1)?;
+        assert_eq!(value["scope"], scope);
+        assert_eq!(value["role"], "測試");
+        let pbi = "---\ntype: pbi\nid: PBI-MIX\n---\n\n| Role | O | M | P |\n|---|---|---|---|\n| dev | 1 | 2 | 3 |\n";
+        for text in [pbi.to_owned(), pbi.replace('\n', "\r\n")] {
+            let v = estimate(&text, "05_Backlog/PBI-MIX.md", 8)?;
+            assert_eq!(v["scope"], "Whole PBI PBI-MIX");
+            assert_eq!(v["operation"]["likely"], 2.0);
+            assert!(estimate(&text, "05_Backlog/PBI-MIX.md", 6).is_err());
+        }
+        Ok(())
+    }
+}

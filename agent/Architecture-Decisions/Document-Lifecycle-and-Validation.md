@@ -312,7 +312,7 @@ On revision, retain only unique supported prose in the same physical unit, betwe
 
 The native plan result exposes discussion_scenarios separately from the scheduled forecast and its totals. Resolve each expression from the current reviewed page and its dependency closure. Return review_required without amounts when the receipt is unavailable. Only formal items enter scheduled effort. The generated report snapshot retains its existing schedule-only meaning.
 
-For example, a discussion comparing two development demand ranges can declare the following definition in calculations, cite the original Markdown asset and the settings ranges, and place {{calc:build}} below the authored applicability line.
+For example, a discussion comparing two development demand ranges can store the following canonical Vault definition in calculations, cite the original Markdown asset and the settings ranges, and place {{calc:build}} below the authored applicability line.
 
 ```json
 [{"name":"build","role":"dev","scope":"pilot","source":"01_Sources/Assets/<digest>.md","line":5,"operation":{"op":"compare","periods":[1,2],"demand":[[3,5],[2,4]]}}]
@@ -329,3 +329,11 @@ Formula revision 2 records zero-based, half-open UTF-8 byte spans in the pinned 
 An objection at a scope unit names the calculation, a subject, an exact premise excerpt, and a source ID, line and excerpt from the original operand or applicable People, Planning or iteration input. Verify both excerpts and line eligibility before accepting a blocking finding. The reviewer owns the semantic connection and actionable repair. An unlocated objection yields a contract error and no verdict. The program never asks for a verdict on the generated unit.
 
 Retain the v12 standard, reviewer instructions, schema and decoding for historical replay. Require reassessment of prior calculated documents before current reuse. Do not modify stored evidence or approve an older preview against the newer policy.
+
+### Structured calculation inputs and editable projections (standard v14)
+
+The author supplies a calculation name, source_ref, physical line and operation in metadata.calculations. For capacity and compare, supply the exact role and period numbers. A capacity input can be the selected People row. Compare uses the original complete ordered demand intervals. Both still require the applicable project, calendar, People and formula evidence. Derive the period label from the selection. Explain applicability immediately before the standalone calculation slot. Review assesses that explanation while the native evaluator renders and verifies the result. Keep the signed-balance, dimensional and objection rules above.
+
+For pert, select the original scoped row or an eligible reviewed native PBI estimate row. Derive scope, role and all operands directly from that row. A PBI row applies to its entire package. Reuse the native estimate in ordinary forecasts without creating a calculation slot. Never assign a package amount to a subset by implication.
+
+A planning_refs entry uses source_ref and an optional single-line description. Resolve it to a pinned document identity and context-only use. Preserve natural punctuation and localized descriptions. Reject a malformed description independently of a changed identity or hash. Explicit edits to stale calculations require renewed inputs. Rehydrate slots only from exact rendered rows. Freeze the v13 standard and reviewer text for historical proof. New previews require current policy and input digests. An incompatible receipt remains inspectable without acquiring current support.

@@ -368,7 +368,14 @@ impl Execution<'_> {
     }
     async fn invoke(&mut self) -> Result<Option<Value>> {
         let a: Value = serde_json::from_str(&self.call.arguments)?;
-        let specs = self.s.state().specs();
+        let specs = if self.s.state().native
+            && a.get("metadata").is_some()
+            && self.call.name == "write_draft"
+        {
+            State::default().specs()
+        } else {
+            self.s.state().specs()
+        };
         let name = self.call.name.as_str();
         if self
             .s
@@ -393,6 +400,9 @@ impl Execution<'_> {
                         .join(", ")
                 )
             })?;
+        if name == "write_draft" && (!self.s.state().native || a.get("metadata").is_some()) {
+            authoring::check_form(&a)?;
+        }
         tools::validate_arguments(&spec.parameters, &a)?;
         let w = &self.rt.workspace;
         Ok(Some(match name {

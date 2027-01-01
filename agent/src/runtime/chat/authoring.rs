@@ -63,12 +63,34 @@ fn applies(field: &str, kind: &str) -> bool {
         "requirement_kind" => kind == "requirement",
         "work_type" | "satisfies" | "depends_on" | "origins" | "ac_requirements" => kind == "pbi",
         "covers_ac" => kind == "testcase",
-        "items" | "calculations" | "planning_refs" | "capacity_source" | "capacity_question"
-        | "advisory_only" | "forecast_input" | "work_packages" => {
+        "items"
+        | "calculations"
+        | "planning_refs"
+        | "capacity_source"
+        | "capacity_observation"
+        | "capacity_question"
+        | "advisory_only"
+        | "forecast_input"
+        | "work_packages" => {
             matches!(kind, "plan" | "delivery_plan")
         }
         _ => true,
     }
+}
+fn observation() -> Value {
+    let number = json!({"type":"number"});
+    let scenario = json!({"schema":{"const":"development-window-v1"},"condition":text(),"start_month":text(),"workdays":list(line()),"developers":line(),"fte_each":number,"focus":number,"reserve":number,"absence_each":list(number.clone()),"development_ranges":list(json!({"type":"array","items":{"type":["string","number"]},"minItems":3,"maxItems":3}))});
+    let keys = scenario
+        .as_object()
+        .unwrap()
+        .keys()
+        .map(String::as_str)
+        .collect::<Vec<_>>();
+    let schema = object(scenario.clone(), &keys);
+    object(
+        json!({"start_line":line(),"end_line":line(),"scenario":schema}),
+        &["start_line", "end_line", "scenario"],
+    )
 }
 fn fields() -> Value {
     let ac = object(
@@ -90,11 +112,48 @@ fn fields() -> Value {
             "capacity",
         ],
     );
-    let mut v = json!({"type":{"enum":KINDS},"title":text(),"context":text(),"requirement_kind":{"enum":["FR","NFR"]},"work_type":{"enum":["feature","enabler","bug","spike","task"]},"covers_ac":list(ac.clone()),"ac_requirements":list(ac),"advisory_only":{"type":"boolean"},"planning_refs":list(planning),"calculations":list(calculation()),"capacity_source":reference(),"capacity_question":reference(),"forecast_input":text(),"work_packages":list(package)});
+    let mut v = json!({"type":{"enum":KINDS},"title":text(),"context":text(),"requirement_kind":{"enum":["FR","NFR"]},"work_type":{"enum":["feature","enabler","bug","spike","migration"]},"covers_ac":list(ac.clone()),"ac_requirements":list(ac),"advisory_only":{"type":"boolean"},"planning_refs":list(planning),"calculations":list(calculation()),"owner":text(),"due_date":text(),"capacity_observation":observation(),"capacity_source":reference(),"capacity_question":reference(),"forecast_input":text(),"work_packages":list(package)});
     for key in RELATIONS {
         v[*key] = list(reference());
     }
     v
+}
+// Report locator mistakes before the JSON schema's generic pattern error.
+// Do not recursively interpret arbitrary user text or link examples as refs.
+pub(super) fn check_form(a: &Value) -> Result<()> {
+    let m = a.get("metadata").context("Supply metadata ({} to preserve a revision). Move all properties out of content and send Markdown body only.")?;
+    let check = |field: &str, v: &Value| -> Result<()> {
+        let Some(key) = v.as_str() else { return Ok(()) };
+        ensure!(
+            key.strip_prefix('R').is_some_and(|s| s.len() == 20
+                && s.bytes()
+                    .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())),
+            "{field}: got {:.80?}. Expected the current source_ref from read (R + 20 lowercase hex digits). IDs and paths locate documents for read. Use evidence_ref and decision_ref only in citations.",
+            key
+        );
+        Ok(())
+    };
+    for k in RELATIONS.iter().copied().chain([
+        "planning_refs",
+        "calculations",
+        "work_packages",
+        "covers_ac",
+        "ac_requirements",
+    ]) {
+        for (i, r) in m[k].as_array().into_iter().flatten().enumerate() {
+            check(
+                &format!("metadata.{k}[{i}]"),
+                r.get("source_ref").unwrap_or(r),
+            )?;
+        }
+    }
+    for k in ["capacity_source", "capacity_question"] {
+        check(k, &m[k])?;
+    }
+    for (i, r) in a["citations"].as_array().into_iter().flatten().enumerate() {
+        check(&format!("citations[{i}].source_ref"), &r["source_ref"])?;
+    }
+    Ok(())
 }
 pub(super) fn spec(citation: Value, native: bool) -> ToolSpec {
     let mut props = json!({"target":text(),"base_ref":{"type":["null","string"]},"content":text(),"citations":list(citation)});
@@ -110,13 +169,16 @@ pub(super) fn spec(citation: Value, native: bool) -> ToolSpec {
         let removal = list(json!({"enum":removable}));
         f["remove"] = removal;
         props["metadata"] = object(f, &[]);
+        props["metadata"]["description"] = json!(
+            "Create: provide type and title. Revision: patch only changed fields. PBI uses work_type, satisfies or origins and ac_requirements. Testcase uses covers_ac. Requirement uses requirement_kind. Plan fields apply only to plan or delivery_plan. For contexts read the glossary. Use source_ref tokens from read, never names or paths."
+        );
         required.push("metadata");
     } else {
         required.push("citations");
     }
     tools::spec(
         "write_draft",
-        tool_text!(chat.write_draft),
+        &format!(tool_text!(fmt chat.write_draft), read = contract::READ),
         props,
         &required,
     )
@@ -140,11 +202,25 @@ fn identified(w: &Workspace, p: &discovery::Pin, field: &str) -> Result<Value> {
         "{field}: {} is not an identified project document. Use raw text in citations or a link. For context select an identified document.",
         p.path
     );
-    crate::records::lookup_id(tools::string(&m, "id")?)?;
+    let id = tools::string(&m, "id")?;
+    crate::records::lookup_id(id)?;
+    let records = crate::records::Records::for_edit(w)?;
+    let doc = records.by_id(id)?;
+    ensure!(
+        doc.path == p.path && doc.hash == p.sha256,
+        "{field}: {} does not own active document {id}",
+        p.path
+    );
     Ok(m)
 }
 
-fn resolve(chat: &State, w: &Workspace, path: &str, key: &str, value: &Value) -> Result<Value> {
+pub(super) fn resolve(
+    chat: &State,
+    w: &Workspace,
+    path: &str,
+    key: &str,
+    value: &Value,
+) -> Result<Value> {
     let get = |v: &Value| pin(chat, w, v.as_str().context("Expected source_ref")?);
     if matches!(key, "capacity_source" | "capacity_question") {
         return Ok(json!(get(value)?.path));
@@ -179,16 +255,24 @@ fn resolve(chat: &State, w: &Workspace, path: &str, key: &str, value: &Value) ->
         }
         let m = identified(w, p, key)?;
         let id = tools::string(&m, "id")?;
-        out.push(match key{
- "planning_refs"=>{let mut entry=json!({"id":id,"path":p.path,"version":m["version"],"sha256":p.sha256,"use":"context_only"});
- if let Some(description)=row.get("description"){entry["scope"]=description.clone();}
- entry},
- "covers_ac"=>json!(format!("{id}#{}",tools::string(row,"ac")?)),
- "ac_requirements"=>json!(format!("{}={id}",tools::string(row,"ac")?)),
- "contexts"=>{ensure!(m["type"]=="glossary","contexts requires a glossary");json!(tools::string(&m,"context")?)},
- "parents"=>json!(p.path),
- _=>json!(id)
- });
+        let resolved = match key {
+            "planning_refs" => {
+                let mut entry = json!({"id":id,"path":p.path,"version":m["version"],"sha256":p.sha256,"use":"context_only"});
+                if let Some(description) = row.get("description") {
+                    entry["scope"] = description.clone();
+                }
+                entry
+            }
+            "covers_ac" => json!(format!("{id}#{}", tools::string(row, "ac")?)),
+            "ac_requirements" => json!(format!("{}={id}", tools::string(row, "ac")?)),
+            "contexts" => {
+                ensure!(m["type"] == "glossary", "contexts requires a glossary");
+                json!(tools::string(&m, "context")?)
+            }
+            "parents" => json!(p.path),
+            _ => json!(id),
+        };
+        out.push(resolved);
     }
     Ok(Value::Array(out))
 }
@@ -218,7 +302,17 @@ pub(super) fn compile(
             hash(text.as_bytes()) == *expected,
             "Edit base changed. Read again."
         );
-        let (mut m, _) = parse_note(&text)?;
+        let (mut m, prior_body) = parse_note(&text)?;
+        if m.get("calculations").is_some()
+            && !patch.contains_key("calculations")
+            && !wire["metadata"]["remove"]
+                .as_array()
+                .is_some_and(|r| r.iter().any(|k| k == "calculations"))
+        {
+            let mut prior = m.clone();
+            prior.as_object_mut().unwrap().remove("planning_refs");
+            grounding::calculations::audit(w,&prior,&prior_body).context("Preserved calculations no longer verify. Select current inputs and explicitly replace calculations.")?;
+        }
         let obj = m.as_object_mut().unwrap();
         for k in GENERATED {
             obj.remove(*k);
@@ -263,6 +357,21 @@ pub(super) fn compile(
         if k == "forecast_input" {
             meta.as_object_mut().unwrap().remove("forecast_version");
         }
+    }
+    if kind == "glossary"
+        && let Some(c) = patch.get("context")
+        && base.is_some()
+    {
+        ensure!(c == &meta["context"], "Preserve glossary identity");
+    }
+    if (patch.get("advisory_only").unwrap_or(&meta["advisory_only"]) == true)
+        && patch
+            .get("items")
+            .is_some_and(|v| v.as_array().is_some_and(|l| !l.is_empty()))
+    {
+        anyhow::bail!(
+            "items schedules work. Omit it for an advisory draft. Use optional planning_refs for context."
+        );
     }
     for (k, value) in patch {
         if k == "remove" {
@@ -405,4 +514,106 @@ pub(super) fn inspect(chat: &State, w: &Workspace, text: &str, result: &mut Valu
     result["editable_content"] = json!(lines.join("\n"));
     result["preserved_fields"] = json!(preserved);
     result["stale_citations"] = json!(stale);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn structured_patch_is_closed_and_preserves_the_exact_base() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let w = Workspace::at(temp.path().to_path_buf());
+        let path = "05_Backlog/PBI-1.md";
+        let note = "---\nid: PBI-1\ntype: pbi\ntitle: Initial\ndoc_status: draft\nwork_type: feature\nowner: User\nsatisfies: [REQ-1]\nx-user: [one,two]\nversion: 4\n---\nBody\n";
+        crate::workspace::atomic_write(&w.path(path)?, note.as_bytes())?;
+        let chat = State::default();
+        let schema = chat
+            .specs()
+            .into_iter()
+            .find(|s| s.name == "write_draft")
+            .unwrap()
+            .parameters;
+        let base = hash(note.as_bytes());
+        let mut wire = json!({"target":path,"base_ref":"R01234567890123456789","content":"New body","metadata":{"title":"Changed","remove":["owner"],"satisfies":[]}});
+        tools::validate_arguments(&schema, &wire)?;
+        let (m, body) = compile(&chat, &w, path, &wire, Some(&base))?;
+        assert_eq!(body, "New body");
+        assert_eq!(m["satisfies"], json!([]));
+        assert_eq!(m["work_type"], "feature");
+        assert_eq!(m["x-user"], json!(["one", "two"]));
+        assert!(m.get("owner").is_none() && m.get("version").is_none());
+        assert!(compile(&chat, &w, path, &wire, Some(&String::new())).is_err());
+        for invalid in [
+            json!({"version":1}),
+            json!({"sha256":"x"}),
+            json!({"id":"PBI-2"}),
+            json!({"remove":["title"]}),
+            json!({"title":null}),
+            json!({"parents":["BRD-1"]}),
+            json!({"approved":true}),
+        ] {
+            wire["metadata"] = invalid;
+            assert!(tools::validate_arguments(&schema, &wire).is_err());
+        }
+        for invalid in [
+            json!({"type":"prd"}),
+            json!({"covers_ac":[]}),
+            json!({"owner":"x","remove":["owner"]}),
+        ] {
+            wire["metadata"] = invalid;
+            assert!(compile(&chat, &w, path, &wire, Some(&base)).is_err());
+        }
+        wire["metadata"] = json!({});
+        assert_eq!(
+            compile(&chat, &w, path, &wire, Some(&base))?.0["satisfies"],
+            json!(["REQ-1"])
+        );
+        wire["content"] = json!(note);
+        assert!(compile(&chat, &w, path, &wire, Some(&base)).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn navigation_uses_a_current_pin_without_granting_authority() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let w = Workspace::at(temp.path().to_path_buf());
+        let path = "04_Requirements/BRD-1.md";
+        let note = "---\nid: BRD-1\ntype: brd\ntitle: 試辦\nversion: 2\n---\nBody\n";
+        crate::workspace::atomic_write(&w.path(path)?, note.as_bytes())?;
+        let mut chat = State::default();
+        let key = "R01234567890123456789";
+        chat.pins.insert(
+            key.into(),
+            discovery::Pin {
+                path: path.into(),
+                sha256: hash(note.as_bytes()),
+                first: 1,
+                last: 7,
+                proof_base: None,
+            },
+        );
+        let body =
+            "{{link:R01234567890123456789}} and `{{link:example}}`\n\n[web](https://example.org)";
+        let target = "09_Operations/PLAN-1.md";
+        let out = links::render(&w, &chat, target, body)?;
+        assert_eq!(
+            out,
+            "[試辦](../04_Requirements/BRD-1.md) and `{{link:example}}`\n\n[web](https://example.org)"
+        );
+        assert_eq!(links::render(&w, &chat, target, &out)?, out);
+        assert!(
+            check_form(&json!({"metadata":{"planning_refs":[{"source_ref":"BRD-1"}]}}))
+                .unwrap_err()
+                .to_string()
+                .contains("planning_refs[0]")
+        );
+        crate::workspace::atomic_write(&w.path(path)?, b"changed")?;
+        assert!(
+            links::render(&w, &chat, target, body)
+                .unwrap_err()
+                .to_string()
+                .contains("Stale")
+        );
+        Ok(())
+    }
 }

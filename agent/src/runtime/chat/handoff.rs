@@ -36,7 +36,7 @@ impl Session {
             let result = &last.result;
             let sha = tools::string(result, "sha256")?;
             let proof = crate::claims::handoff(w, &path, sha);
-            rows.insert(path,json!({"version":result["document"]["version"],"sha256":sha,"readiness_at_save":result["readiness"],"proof":proof}));
+            rows.insert(path,json!({"id":result["document"]["id"],"version":result["document"]["version"],"sha256":sha,"readiness_at_save":result["readiness"],"proof":proof}));
         }
         Ok(rows)
     }
@@ -49,6 +49,12 @@ impl Session {
     }
     pub(super) fn handoff_from(&self, w: &Workspace, decisions: &[Value]) -> Option<Value> {
         let chat = self.chat.as_ref()?;
+        let adoption = decisions
+            .iter()
+            .filter(|d| d["adoption"].is_array())
+            .map(|d| json!({"question":d["path"],"targets":d["adoption"]}))
+            .take(32)
+            .collect::<Vec<_>>();
         let history = self.outcomes(w);
         let unavailable = history.is_err();
         let docs = history.unwrap_or_default();
@@ -113,7 +119,7 @@ impl Session {
         "omitted_unverified":if unavailable {Value::Null}else{json!(omitted.into_iter().take(32).collect::<Vec<_>>())},
         "missing_output_count":if unavailable {Value::Null}else{json!(missing.len())},
         "missing_outputs":if unavailable {Value::Null}else{json!(missing.into_iter().take(32).collect::<Vec<_>>())},
-        "documents_to_check":review,"document_count":docs.len(),"documents":shown,"questions":states,"open_or_unverified":open}),
+        "documents_to_check":review,"document_count":docs.len(),"documents":shown,"decision_adoption":adoption,"questions":states,"open_or_unverified":open}),
         )
     }
 
