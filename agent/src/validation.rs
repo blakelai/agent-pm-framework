@@ -447,7 +447,7 @@ fn context_gap(records: &Records, d: &Document) -> Option<DraftGap> {
         code: "CONTEXT",
         field: DraftField::Contexts,
         repair: format!(
-            "Read CONTEXT-MAP.md and inspect project glossary contexts (up to 12): {available:?}. Cite the applicable current glossary and set contexts to its context ID. If absent, draft an evidence-supported glossary from project sources first. Ask only about material ambiguity. Required before promotion."
+            "Read CONTEXT-MAP.md and inspect project glossary contexts (up to 12): {available:?}. Cite the applicable glossary. Use its read source_ref in metadata.contexts for Chat, or its context ID in a Vault note. If absent, draft an evidence-supported glossary from project sources first. Ask only about material ambiguity. Required before promotion."
         ),
     })
 }

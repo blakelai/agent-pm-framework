@@ -221,10 +221,13 @@ fn evaluate(w: &Workspace, m: &Value, d: &Definition) -> Result<(Value, String)>
     let package =
         d.source.starts_with("05_Backlog/") && matches!(d.operation, Operation::Pert { .. });
     if package {
-        ensure!(
-            crate::claims::handoff(w, &d.source, &hash(text.as_bytes()))["state"] == "current",
-            "Select a current reviewed PBI estimate"
-        );
+        crate::claims::reviewed_estimate(w, &d.source, &hash(text.as_bytes()), d.line)
+            .with_context(|| {
+                format!(
+                    "Select a current reviewed estimate at {}:{}",
+                    d.source, d.line
+                )
+            })?;
     } else if !people_input {
         ensure!(
             d.source == format!("01_Sources/Assets/{}.md", hash(text.as_bytes())),

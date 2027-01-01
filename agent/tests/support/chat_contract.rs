@@ -3499,7 +3499,7 @@ async fn ordinary_chat_brd_separates_open_choices_from_unsupported_decisions() {
                 .find(|l| l.starts_with("Before dependent work"))
                 .unwrap();
             assert!(instructions(&wire[0]).contains(handoff));
-            assert!(instructions(&wire[0]).contains("Use ask_clarification for material choices"));
+            assert!(instructions(&wire[0]).contains("Before repeating a dependent write, use ask_clarification for the unresolved choice"));
             assert!(reviewer.contains("Do not require an answer just to record an open choice"));
             for line in include_str!("../../resources/prompts/document-standard.md").lines() {
                 for req in wire

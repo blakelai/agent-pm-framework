@@ -153,7 +153,7 @@ pub(super) fn metadata_feedback(w: &Workspace, args: &Value, text: &str) -> Resu
         let name = name.as_str().context("Invalid contexts entry")?;
         let Some(doc) = crate::validation::glossary_for(&records, name)? else {
             return Ok(Some(
-                json!({"status":"revision_required","stage":"before_review","path":target,"field":"contexts","code":"CONTEXT","context":name,"instruction":format!("Unknown context {name}. Read CONTEXT-MAP.md and use an existing glossary context ID or leave contexts empty for partial work.")}),
+                json!({"status":"revision_required","stage":"before_review","path":target,"field":"contexts","code":"CONTEXT","context":name,"instruction":format!("Unknown context {name}. Read CONTEXT-MAP.md and read the applicable glossary. Use its source_ref in metadata.contexts for Chat, or its context ID in a Vault note. Leave contexts empty for partial work if necessary.")}),
             ));
         };
         if !crate::validation::glossary_pinned(doc, citations)? {

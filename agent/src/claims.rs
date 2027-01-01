@@ -643,6 +643,46 @@ fn acceptance(
     Ok(lines)
 }
 
+/// A native estimate is an operand, not an additional product parent.
+/// Only its own applicability unit can inherit the reviewed row.
+fn estimate_units(m: &Value, path: &str) -> BTreeMap<usize, BTreeSet<usize>> {
+    let mut units = BTreeMap::<usize, BTreeSet<usize>>::new();
+    if !path.starts_with("05_Backlog/")
+        || !matches!(m["type"].as_str(), Some("plan" | "delivery_plan"))
+    {
+        return units;
+    }
+    for proof in m["calculation_proofs"]
+        .as_object()
+        .into_iter()
+        .flat_map(|o| o.values())
+    {
+        let def = &proof["definition"];
+        if def["source"] == path
+            && def["operation"]["op"] == "pert"
+            && let (Some(line), Some(output)) = (def["line"].as_u64(), proof["unit_id"].as_u64())
+            && output > 1
+        {
+            units
+                .entry(line as usize)
+                .or_default()
+                .insert((output - 1) as usize);
+        }
+    }
+    units
+}
+
+pub(crate) fn reviewed_estimate(w: &Workspace, path: &str, sha: &str, line: usize) -> Result<()> {
+    let (_, page) = resolve(w, path, sha, &mut BTreeSet::new())?;
+    ensure!(
+        page.claims.iter().any(|c| c.line == Some(line)
+            && c.classification == Classification::Supported
+            && c.support.iter().any(original)),
+        "Use a current supported PBI estimate row with original provenance at {path}:{line}"
+    );
+    Ok(())
+}
+
 pub(crate) fn bind(w: &Workspace, p: &mut Packet) -> Result<()> {
     let m = parse_note(&p.candidate)?.0;
     p.bind_planning_revision(w, &m);
@@ -657,7 +697,8 @@ pub(crate) fn bind(w: &Workspace, p: &mut Packet) -> Result<()> {
     let lineage = parents(&r, &m, &p.path)?;
     let units = lineage::unit_requirements(&mut r, p, &m)?;
     for (index, s) in p.sources.iter().enumerate() {
-        if !lineage.contains(&s.path) {
+        let estimates = estimate_units(&m, &s.path);
+        if !lineage.contains(&s.path) && estimates.is_empty() {
             continue;
         }
         let excluded_units = units
@@ -704,8 +745,20 @@ pub(crate) fn bind(w: &Workspace, p: &mut Packet) -> Result<()> {
                     .or_default()
                     .insert(line);
             }
+            let excluded_units = if !estimates.is_empty() {
+                let Some(allowed) = estimates.get(&line) else {
+                    continue;
+                };
+                p.units
+                    .iter()
+                    .map(|u| u.id)
+                    .filter(|id| !allowed.contains(id))
+                    .collect()
+            } else {
+                excluded_units.clone()
+            };
             p.inherited.push(Inherited {
-                excluded_units: excluded_units.clone(),
+                excluded_units,
                 path: s.path.clone(),
                 proof: proof.sha256.clone(),
                 document_id: page.document_id.clone(),
@@ -1088,4 +1141,23 @@ pub(crate) fn decisions(
 pub(crate) fn published_base(r: &Value) -> Result<String> {
     let r: Receipt = serde_json::from_value(r.clone())?;
     digest((&r, Some(&r.sha256)))
+}
+
+#[cfg(test)]
+mod estimate_tests {
+    use super::*;
+    #[test]
+    fn estimated_rows_belong_only_to_the_matching_scope_units() {
+        let path = "05_Backlog/PBI-MIX.md";
+        let proof = |unit, line, source| json!({"definition":{"source":source,"line":line,"operation":{"op":"pert"}},"unit_id":unit});
+        let mut m = json!({"type":"delivery_plan","calculation_proofs":{
+            "dev":proof(3,33,path),"qa":proof(5,34,path),"other":proof(7,33,"05_Backlog/PBI-OTHER.md")
+        }});
+        assert_eq!(
+            estimate_units(&m, path),
+            BTreeMap::from([(33, BTreeSet::from([2])), (34, BTreeSet::from([4]))])
+        );
+        m["type"] = json!("testcase");
+        assert!(estimate_units(&m, path).is_empty());
+    }
 }
