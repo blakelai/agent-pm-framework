@@ -130,10 +130,28 @@ fn resolve(
                 && hash(&std::fs::read(w.path(source)?)?) == *pin,
             "Stale or cyclic source: {source}"
         );
-        if let Some((asset, digest)) = crate::source_navigation::extraction_origin(w, source, pin)?
-        {
+        if let Some(origin) = crate::source_navigation::passages(w, source, pin)? {
+            for edge in p
+                .claims
+                .iter()
+                .flat_map(|c| roots(&c.support))
+                .filter(|e| e["path"] == *source)
+            {
+                ensure!(
+                    crate::source_navigation::covers(
+                        &origin.lines,
+                        edge["start_line"]
+                            .as_u64()
+                            .context("Missing extraction start")? as usize,
+                        edge["end_line"]
+                            .as_u64()
+                            .context("Missing extraction end")? as usize
+                    ),
+                    "Unsupported extraction range at {source}"
+                );
+            }
             ensure!(
-                p.pins.get(&asset) == Some(&digest),
+                p.pins.get(&origin.asset) == Some(&origin.digest),
                 "Missing extraction provenance"
             );
         }
@@ -359,7 +377,7 @@ pub(crate) fn prepare(w: &Workspace, p: &Packet, review: &Review) -> Result<Publ
             .iter()
             .map(|e| support(p, u.id, e))
             .collect::<Vec<_>>();
-        if let Some(calc) = allocation.as_ref().filter(|c| c.cited(&a.evidence)) {
+        if let Some(derivation) = p.calculation(allocation.as_ref(), a)? {
             // Retain exactly the independently reviewed applications, never
             // grant all settings authority because one premise was confirmed.
             let scope = support
@@ -373,7 +391,7 @@ pub(crate) fn prepare(w: &Workspace, p: &Packet, review: &Review) -> Result<Publ
                 })
                 .collect::<Vec<_>>();
             support
-                .push(json!({"kind":"calculation","derivation":calc.data,"applied_scope":scope}));
+                .push(json!({"kind":"calculation","derivation":derivation,"applied_scope":scope}));
         }
         for edge in &mut support {
             if edge["kind"] == "extraction"
@@ -672,7 +690,7 @@ pub(crate) fn bind(w: &Workspace, p: &mut Packet) -> Result<()> {
 pub(crate) fn eligible(p: &Packet, unit: usize, e: &Support) -> bool {
     if !matches!(
         p.authoring_version,
-        Some(4 | 5 | crate::grounding::STANDARD_VERSION)
+        Some(4 | 5 | 6 | crate::grounding::STANDARD_VERSION)
     ) {
         return false;
     }

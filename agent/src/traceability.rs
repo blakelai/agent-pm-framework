@@ -1140,10 +1140,13 @@ fn direct_original(r: &Records, d: &Document) -> Result<bool> {
             path != d.path && pinned(path, sha) && crate::workspace::hash(text.as_bytes()) == sha,
             "Missing or stale original {path}"
         );
-        if let Some((asset, digest)) =
-            crate::source_navigation::extraction_origin(&r.workspace, path, sha)?
-        {
-            anyhow::ensure!(pinned(&asset, &digest), "Missing archived original {asset}");
+        if let Some(origin) = crate::source_navigation::passages(&r.workspace, path, sha)? {
+            anyhow::ensure!(
+                pinned(&origin.asset, &origin.digest),
+                "Missing archived original {}",
+                origin.asset
+            );
+            crate::source_navigation::require_passage(&origin.lines, row)?;
         }
         // A draft review checks the interpretation. Formal promotion of
         // imported material also needs current source review.

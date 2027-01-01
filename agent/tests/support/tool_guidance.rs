@@ -443,7 +443,23 @@ async fn archive_repair_points_to_readable_extraction() {
             atomic_write(&w.path(&binary).unwrap(), &original).unwrap();
             atomic_write(&w.path(&text).unwrap(), reviewed.as_bytes()).unwrap();
         }
-        let review = json!({"checked_sources":[&r[1]["document"]["path"],&text],"assessments":assessment_values(&content,&text,&reviewed),"findings":[]});
+        for line in [1, 3, 5] {
+            let mut refs = json!(citations);
+            refs[1]["start_line"] = json!(line);
+            refs[1]["end_line"] = json!(line);
+            let out = submission(json!({"name":"write_draft","arguments":write(refs)}))
+                .output()
+                .await
+                .unwrap();
+            assert!(
+                String::from_utf8_lossy(&out.stdout).contains("rejected"),
+                "{out:?}"
+            );
+            assert!(w.read(target).is_err());
+        }
+        let mut rows = assessment_values(&content, &text, &reviewed);
+        rows[1]["evidence"][0]["start_line"] = json!(7);
+        let review = json!({"checked_sources":[&r[1]["document"]["path"],&text],"assessments":rows,"findings":[]});
         q.lock().unwrap().extend([
             reply("cited", "write_draft", write(json!(citations))),
             reply("review", "submit_grounding_review", review),

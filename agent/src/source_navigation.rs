@@ -222,6 +222,74 @@ pub(crate) fn extraction_origin(
     path: &str,
     sha: &str,
 ) -> Result<Option<(String, String)>> {
+    Ok(passages(w, path, sha)?.map(|origin| (origin.asset, origin.digest)))
+}
+
+/// Intersect a selected physical interval with each source chunk separately.
+/// Never bridge generated rows, even when adjacent chunks are both selected.
+pub(crate) fn intersect(
+    spans: &[[usize; 2]],
+    lo: usize,
+    hi: usize,
+) -> impl Iterator<Item = [usize; 2]> + '_ {
+    spans.iter().filter_map(move |[a, b]| {
+        let range = [lo.max(*a), hi.min(*b)];
+        (range[0] <= range[1]).then_some(range)
+    })
+}
+pub(crate) fn covers(spans: &[[usize; 2]], lo: usize, hi: usize) -> bool {
+    intersect(spans, lo, hi).any(|r| r == [lo, hi])
+}
+pub(crate) fn require_passage(spans: &[[usize; 2]], row: &Value) -> Result<()> {
+    let lo = row["start_line"]
+        .as_u64()
+        .context("Missing extraction start")? as usize;
+    let hi = row["end_line"].as_u64().context("Missing extraction end")? as usize;
+    ensure!(
+        lo > 0 && intersect(spans, lo, hi).next().is_some(),
+        "Select original extraction text within {:?}, excluding generated headings and placeholders",
+        spans.iter().take(12).collect::<Vec<_>>()
+    );
+    Ok(())
+}
+
+pub(crate) fn check_extracted_ranges(w: &Workspace, m: &Value) -> Result<()> {
+    let mut origins = std::collections::BTreeMap::new();
+    let pinned = |path: &str, sha: &str| {
+        m["sources"].as_array().is_some_and(|a| {
+            a.iter()
+                .any(|s| s["resource"] == path && s["sha256"] == sha)
+        })
+    };
+    for row in m["evidence_ranges"].as_array().into_iter().flatten() {
+        let Some(path) = row["path"]
+            .as_str()
+            .filter(|p| p.starts_with("01_Sources/Extracted/"))
+        else {
+            continue;
+        };
+        let sha = row["sha256"]
+            .as_str()
+            .context("Missing extraction digest")?;
+        if let std::collections::btree_map::Entry::Vacant(slot) = origins.entry((path, sha)) {
+            let origin = passages(w, path, sha)?.context("Missing extraction provenance")?;
+            ensure!(
+                pinned(path, sha) && pinned(&origin.asset, &origin.digest),
+                "Pin extracted text and archived source for {path}"
+            );
+            slot.insert(origin.lines);
+        }
+        require_passage(&origins[&(path, sha)], row)?;
+    }
+    Ok(())
+}
+
+pub(crate) struct Passages {
+    pub asset: String,
+    pub digest: String,
+    pub lines: Vec<[usize; 2]>,
+}
+pub(crate) fn passages(w: &Workspace, path: &str, sha: &str) -> Result<Option<Passages>> {
     let Some(file) = path.strip_prefix("01_Sources/Extracted/") else {
         return Ok(None);
     };
@@ -242,17 +310,21 @@ pub(crate) fn extraction_origin(
     );
     crate::clarification::correction::ensure_current_source(w, asset)?;
     let verified = if sources::document_archive(asset) {
-        archive_extraction(w, asset, digest)?
+        archive_passages(w, asset, digest)?
     } else {
         let raw = sources::bytes(&w.path(asset)?, 50_000_000)?;
         ensure!(hash(&raw) == digest, "Original source changed");
-        sources::verified_extraction(w, source, &raw)?
+        sources::verified_passages(w, source, &raw)?
     };
     ensure!(
         verified.0 == path && verified.1 == sha,
         "Extraction is stale"
     );
-    Ok(Some((asset.to_owned(), digest.to_owned())))
+    Ok(Some(Passages {
+        asset: asset.into(),
+        digest: digest.into(),
+        lines: verified.2,
+    }))
 }
 
 /// The original is an integrity pin only. Require an unambiguous registered
@@ -262,6 +334,14 @@ pub(crate) fn archive_extraction(
     asset: &str,
     digest: &str,
 ) -> Result<(String, String)> {
+    let (path, sha, _) = archive_passages(w, asset, digest)?;
+    Ok((path, sha))
+}
+fn archive_passages(
+    w: &Workspace,
+    asset: &str,
+    digest: &str,
+) -> Result<(String, String, Vec<[usize; 2]>)> {
     ensure!(
         visible(asset) && sources::document_archive(asset),
         "Invalid archive"
@@ -278,7 +358,7 @@ pub(crate) fn archive_extraction(
     );
     let raw = sources::bytes(&w.path(asset)?, 50_000_000)?;
     ensure!(hash(&raw) == digest, "Source hash mismatch: {asset}");
-    sources::verified_extraction(w, source, &raw)
+    sources::verified_passages(w, source, &raw)
 }
 
 pub fn list(w: &Workspace, args: &Value) -> Result<Value> {

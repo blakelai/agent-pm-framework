@@ -23,7 +23,18 @@ impl Execution<'_> {
                     affected.push(json!(path))
                 }
                 let args = json!({"question":q["question"],"blocking_scope":"records","affected_paths":affected,"decision_impact":"decision"});
-                let m = clarification::ask_metadata(&self.rt.workspace, &args, &id, &self.s.id)?;
+                let mut m =
+                    clarification::ask_metadata(&self.rt.workspace, &args, &id, &self.s.id)?;
+                let records = records::Records::for_edit(&self.rt.workspace)?;
+                if affected.iter().filter_map(Value::as_str).any(|path| {
+                    matches!(
+                        records.draft_target(path),
+                        Ok(("plan" | "delivery_plan", _))
+                    )
+                }) && let Some(pin) = crate::grounding::allocation_snapshot(&self.rt.workspace)
+                {
+                    m["allocation_input_sha256"] = json!(pin);
+                }
                 let mut body = format!(
                     "# {}\n\n{}",
                     tools::string(q, "header")?,
@@ -40,7 +51,7 @@ impl Execution<'_> {
                 body.push_str("\n\nChoose an option, enter your own answer, defer or decline.");
                 let doc = note(m, &body)?;
                 crate::validation::check_planned_question_links(
-                    &records::Records::for_edit(&self.rt.workspace)?,
+                    &records,
                     &records::parse_document(&path, &doc)?,
                 )?;
                 let target_hash = match affected.as_slice() {

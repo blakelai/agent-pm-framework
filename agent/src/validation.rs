@@ -1314,6 +1314,11 @@ fn inspect_record(
     let delivery_focused = policy.delivery_focused;
     let m = &d.metadata;
     let kind = d.kind.as_str();
+    findings.check(
+        "EXTRACTION_PROVENANCE",
+        &d.path,
+        crate::source_navigation::check_extracted_ranges(&records.workspace, m),
+    );
     if kind == "pbi" {
         findings.check(
             "ESTIMATE",

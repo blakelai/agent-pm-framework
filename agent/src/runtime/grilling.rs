@@ -1189,6 +1189,13 @@ impl Session {
             citations.insert(format!("{link} ({digest})"));
             pins.insert(path, digest);
         }
+        if let Some(pin) = d.metadata["allocation_input_sha256"].as_str() {
+            ensure!(
+                pin.len() == 64 && pin.bytes().all(|b| b.is_ascii_hexdigit()),
+                "Invalid allocation snapshot"
+            );
+            citations.insert(format!("Project / People / Planning input revision (only if addressed by the conclusion): {pin}"));
+        }
         let section = format!(
             "### {id}\n\n[[{}]] — {}\n\nScope: {} / {} / {}\n\n{}\n",
             d.path,

@@ -52,7 +52,14 @@ fn v2() -> &'static Frozen {
     &V2
 }
 
-pub(crate) const STANDARD_VERSION: u8 = 6;
+pub(crate) const STANDARD_VERSION: u8 = 7;
+fn v6() -> &'static Frozen {
+    static V6: std::sync::LazyLock<Frozen> = std::sync::LazyLock::new(|| Frozen {
+        standard: include_str!("../../resources/prompts/reviewer/document-standard-v6.md").into(),
+        ..v5().clone()
+    });
+    &V6
+}
 fn v5() -> &'static Frozen {
     static V5: std::sync::LazyLock<Frozen> = std::sync::LazyLock::new(|| Frozen {
         standard: include_str!("../../resources/prompts/reviewer/document-standard-v5.md").into(),
@@ -75,6 +82,10 @@ fn v4() -> &'static Frozen {
 pub(crate) fn reusable_policy(version: u8, digest: &str, meta: &Value) -> bool {
     if version == STANDARD_VERSION {
         return current_standard(meta) == digest;
+    }
+    // v6 design receipts also need live original-span verification in claims::resolve.
+    if version == 6 && !matches!(meta["type"].as_str(), Some("plan" | "delivery_plan")) {
+        return hash(standard(&v6().standard, meta).as_bytes()) == digest;
     }
     if !matches!(version, 4 | 5) || matches!(meta["type"].as_str(), Some("plan" | "delivery_plan"))
     {
@@ -129,6 +140,7 @@ impl Packet {
             (Contract::DocumentV2, Some(3), _) => Some(v3()),
             (Contract::DocumentV2, Some(4), _) => Some(v4()),
             (Contract::DocumentV2, Some(5), _) => Some(v5()),
+            (Contract::DocumentV2, Some(6), _) => Some(v6()),
             _ => None,
         }
     }
@@ -266,7 +278,9 @@ impl Packet {
             if lo == 0 || lo > hi || hi > s.content.lines().count() {
                 continue;
             }
-            if s.requires_decision_span() {
+            if let Some(spans) = self.extraction_ranges.get(&s.path) {
+                ranges.extend(crate::source_navigation::intersect(spans, lo, hi));
+            } else if s.requires_decision_span() {
                 for body in self
                     .decision_bodies()
                     .into_iter()
@@ -353,6 +367,23 @@ mod tests {
             let prior = hash(standard(&v4().standard, &meta).as_bytes());
             assert_eq!(reusable_policy(4, &prior, &meta), kind != "testcase");
             assert!(!reusable_policy(4, "changed", &meta));
+        }
+    }
+
+    #[test]
+    fn frozen_v6_keeps_design_receipts_but_requires_plan_reassessment() {
+        assert_eq!(
+            hash(v6().standard.as_bytes()),
+            "e86e3695986f43395973ec13cbff91f3452c760e6b88cbcf777027eb5f6bef56"
+        );
+        for kind in ["brd", "testcase", "delivery_plan", "plan"] {
+            let meta = json!({"type":kind});
+            let prior = hash(standard(&v6().standard, &meta).as_bytes());
+            assert_ne!(prior, current_standard(&meta));
+            assert_eq!(
+                reusable_policy(6, &prior, &meta),
+                matches!(kind, "brd" | "testcase")
+            );
         }
     }
 

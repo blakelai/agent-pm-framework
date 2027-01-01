@@ -1,5 +1,6 @@
 //! Source-to-claim review packets. Model judgment is recorded, never human approval.
 mod allocation;
+pub(crate) use allocation::snapshot as allocation_snapshot;
 mod document;
 pub mod package_forecast;
 mod protocol;
@@ -140,6 +141,8 @@ pub struct Packet {
     /// Integrity-only originals. Only the verified extracted text has line IDs.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub archive_pins: BTreeMap<String, String>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub extraction_ranges: BTreeMap<String, Vec<[usize; 2]>>,
     /// Missing only in historical audit records; new reviews require the complete inventory.
     #[serde(default)]
     pub units: Vec<Unit>,
@@ -1270,6 +1273,7 @@ impl Packet {
         let mut resolved_answers = BTreeMap::new();
         let mut archive_pins = BTreeMap::new();
         let mut extractions = Vec::new();
+        let mut extraction_ranges = BTreeMap::new();
         let records = std::cell::LazyCell::new(|| crate::records::Records::for_edit(w));
         // A retained repository claim already identifies immutable source
         // bytes. Follow that exact capture, never the live repository. A
@@ -1319,10 +1323,9 @@ impl Packet {
                 archive_pins.insert(source_path, expected);
                 continue;
             }
-            if let Some((asset, digest)) =
-                crate::source_navigation::extraction_origin(w, &source_path, &expected)?
-            {
-                extractions.push((asset, digest));
+            if let Some(origin) = crate::source_navigation::passages(w, &source_path, &expected)? {
+                extraction_ranges.insert(source_path.clone(), origin.lines);
+                extractions.push((origin.asset, origin.digest));
             }
             let text = w.read(&source_path)?;
             let digest = hash(text.as_bytes());
@@ -1466,6 +1469,14 @@ impl Packet {
         }
         ensure!(!sources.is_empty(), "Grounding needs source evidence");
         let (meta, body) = parse_note(&candidate)?;
+        for pin in meta["evidence_ranges"].as_array().into_iter().flatten() {
+            if let Some(spans) = pin["path"]
+                .as_str()
+                .and_then(|key| extraction_ranges.get(key))
+            {
+                crate::source_navigation::require_passage(spans, pin)?;
+            }
+        }
         if meta["type"] == "requirement" {
             requirement_evidence(
                 &crate::records::Records::for_edit(w)?,
@@ -1490,6 +1501,7 @@ impl Packet {
             inherited: Vec::new(),
             reviewed_ac_lines: BTreeMap::new(),
             archive_pins,
+            extraction_ranges,
         };
         check_upstream_pins(w, &meta, &packet, citations)?;
         Ok((packet, text))
@@ -1581,6 +1593,16 @@ impl Packet {
                     })
             })
             .map(|a| a.unit_id)
+    }
+
+    fn original_quote(&self, e: &Support) -> bool {
+        (crate::claims::primary(&e.path)
+            || self.extraction_ranges.get(&e.path).is_some_and(|spans| {
+                e.start_line
+                    .zip(e.end_line)
+                    .is_some_and(|(lo, hi)| crate::source_navigation::covers(spans, lo, hi))
+            }))
+            && self.independent_quote(e, false)
     }
 
     fn independent_quote(&self, e: &Support, require_advisory_basis: bool) -> bool {
@@ -2932,7 +2954,7 @@ fn check_decoded(
         && policy == Interpretation::Current
         && matches!(review.decision, Decision::Supported)
     {
-        if matches!(packet.authoring_version, Some(5 | STANDARD_VERSION)) {
+        if matches!(packet.authoring_version, Some(5 | 6 | STANDARD_VERSION)) {
             test_design::check_coverage(packet, &metadata, &review.assessments)?;
         } else if provisional {
             test_design::check_save(packet, &metadata, &review.assessments)?;
@@ -3236,9 +3258,9 @@ fn check_decoded(
                     continue;
                 }
                 // Defer this contract error until all other checks have run.
-                let calculated = allocation
-                    .as_ref()
-                    .is_some_and(|a| a.cited(&assessment.evidence));
+                let calculated = packet
+                    .calculation(allocation.as_ref(), assessment)?
+                    .is_some();
                 if !calculated
                     && standalone
                     && packet.partial_line.is_some()
@@ -3257,10 +3279,10 @@ fn check_decoded(
                 }
                 let independent = assessment.evidence.iter().any(|e| {
                     let eligible = match packet.authoring_version {
-                        Some(5 | STANDARD_VERSION) => {
+                        Some(5 | 6 | STANDARD_VERSION) => {
                             crate::claims::eligible(packet, assessment.unit_id, e)
-                                || crate::claims::primary(&e.path)
-                                || packet.authoring_version == Some(STANDARD_VERSION)
+                                || packet.original_quote(e)
+                                || packet.authoring_version == Some(6)
                                     && e.path.starts_with("01_Sources/Extracted/")
                         }
                         // Historical checks, including v4's provisional TC interpretation.

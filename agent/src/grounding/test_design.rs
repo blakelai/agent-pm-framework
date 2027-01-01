@@ -21,7 +21,7 @@ pub(super) fn check_coverage(
         .filter(|a| matches!(a.classification, Classification::Supported))
     {
         for e in &a.evidence {
-            if crate::claims::primary(&e.path) && packet.independent_quote(e, false) {
+            if packet.original_quote(e) {
                 return Ok(());
             }
             if let (Some(lo), Some(hi), Some(lines)) = (
