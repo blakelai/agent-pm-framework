@@ -187,3 +187,32 @@ finding, confirmed split adoption through one decision handle, fresh reads
 after external changes, a copied snapshot without its local receipt, and a
 modified proof. Inspect the generated document and verify the saved edges,
 not just a preview.
+
+### Scoped design evidence (standard v5)
+
+A parent path selects context. Only a current supported claim on that edge
+can carry an assertion. Resolve every typed edge and verify its pin before
+deduplicating shared ancestors. An open Question follows the branches that
+actually depend on its target. Recording an open scope never grants its
+answer, and a sibling requirement cannot supply another AC's proof.
+A raw parent range and a claim handle can both carry a verified decision.
+For a raw range, require a matching read receipt on the selected claim,
+its exact published body and Question pins, and direct target membership.
+An adjacent claim outside that range grants nothing. Recording a decision
+as reflected still requires reviewed implementation and an actual save.
+
+For a test case, resolve each covers_ac through its owner and exact physical
+declaration to the mapped requirement. The application verifies current
+receipts and ranges for inheritance. The reviewer decides whether natural
+steps and observations faithfully implement that expectation. Extra rights,
+new audit behavior and execution results require independent evidence.
+Wholly inherited cases need supported citations for every selected AC.
+A direct original remains eligible on its own merits. Neither a template
+token nor acceptance mapping alone proves a test design or execution.
+
+The same selection applies before and during a hold. Reviewed acceptance
+lines come from the portable claim snapshot anchored to the native receipt.
+The earlier literal intent grammar applies only to earlier packet contracts.
+Completed v4 packets retain their interpretation. Prior parent proof may
+contribute only under equivalent selected rules and current scoped checks.
+A new review and an unchanged historical receipt remain distinct.

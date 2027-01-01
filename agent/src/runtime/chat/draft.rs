@@ -61,6 +61,7 @@ impl Session {
         }
         let mut ranges = BTreeMap::new();
         let mut citations = BTreeMap::new();
+        let mut resolved = std::collections::BTreeSet::new();
         for item in wire["citations"].as_array().context("Citations required")? {
             if let Some(key) = item["evidence_ref"]
                 .as_str()
@@ -75,13 +76,7 @@ impl Session {
                         format!("Unknown evidence_ref. Call {read} on the parent and copy evidence_ref from a supported claim. An EVD ID is a read target, not a claim handle. {}", evidence_guidance())
                     }
                 })?;
-                for (source, digest, first, last) in h.expand(w, &path, &meta, decision)? {
-                    let version = parse_note(&w.read(&source)?)
-                        .ok()
-                        .map(|p| p.0["version"].clone());
-                    ranges.insert((source.clone(),first,last),json!({"path":source,"version":version,"sha256":digest,"start_line":first,"end_line":last}));
-                    citations.insert(source.clone(), json!({"path":source,"sha256":digest}));
-                }
+                resolved.extend(h.expand(w, &path, &meta, decision)?);
                 continue;
             }
             let p = pin(tools::string(item, "source_ref")?)?;
@@ -101,6 +96,20 @@ impl Session {
                 .map(|v| v.0["version"].clone());
             ranges.insert((p.path.clone(),first,last),json!({"path":p.path,"version":version,"sha256":p.sha256,"start_line":first,"end_line":last}));
             citations.insert(p.path.clone(), json!({"path":p.path,"sha256":p.sha256}));
+        }
+        resolved.extend(crate::claims::selected_decisions(
+            w,
+            &chat.references,
+            &path,
+            &meta,
+            &ranges,
+        )?);
+        for (source, digest, first, last) in resolved {
+            let version = parse_note(&w.read(&source)?)
+                .ok()
+                .map(|v| v.0["version"].clone());
+            ranges.insert((source.clone(),first,last),json!({"path":source,"version":version,"sha256":digest,"start_line":first,"end_line":last}));
+            citations.insert(source.clone(), json!({"path":source,"sha256":digest}));
         }
         meta["evidence_ranges"] = json!(ranges.into_values().collect::<Vec<_>>());
         Ok(

@@ -1,5 +1,6 @@
 //! Immutable review projections. The Markdown selects the revision and the
 //! completed native write authenticates its public projection.
+pub(crate) mod lineage;
 use crate::{
     grounding::{Classification, Packet, Review, Support},
     workspace::{Workspace, hash, parse_note},
@@ -114,8 +115,11 @@ fn resolve(
     );
     ensure!(p.markdown_sha256 == sha, "Markdown changed at {path}");
     ensure!(
-        p.standard_version == crate::grounding::STANDARD_VERSION
-            && p.policy_sha256 == crate::grounding::current_standard(&parse_note(&current)?.0),
+        crate::grounding::reusable_policy(
+            p.standard_version,
+            &p.policy_sha256,
+            &parse_note(&current)?.0
+        ),
         "Historical review policy"
     );
     for (source, pin) in &p.pins {
@@ -252,10 +256,10 @@ fn roots(edges: &[Value]) -> impl Iterator<Item = &Value> {
             .map_or_else(|| std::slice::from_ref(e), Vec::as_slice)
     })
 }
-fn support(packet: &Packet, e: &Support) -> Value {
+fn support(packet: &Packet, unit: usize, e: &Support) -> Value {
     let mut claims = Vec::new();
     let mut origins = Vec::new();
-    if eligible(packet, e) {
+    if eligible(packet, unit, e) {
         for c in packet
             .inherited
             .iter()
@@ -340,7 +344,11 @@ pub(crate) fn prepare(w: &Workspace, p: &Packet, review: &Review) -> Result<Publ
         } else if table.is_empty() {
             table.clone_from(&u.text);
         }
-        let support = a.evidence.iter().map(|e| support(p, e)).collect::<Vec<_>>();
+        let support = a
+            .evidence
+            .iter()
+            .map(|e| support(p, u.id, e))
+            .collect::<Vec<_>>();
         let adjacent = (
             u.id.checked_sub(2).and_then(|i| p.units.get(i)),
             p.units.get(u.id),
@@ -422,6 +430,8 @@ pub struct Inherited {
     pub revision: u64,
     pub line: usize,
     pub structural: bool,
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub excluded_units: BTreeSet<usize>,
     pub support: Vec<Value>,
 }
 impl Inherited {
@@ -489,23 +499,71 @@ fn original(edge: &Value) -> bool {
             || edge["kind"] == "upstream")
 }
 
+/// The same selector is used for raw lines and typed handles. Evidence
+/// eligibility never depends on a particular chat session's save cache.
+fn acceptance(
+    w: &Workspace,
+    r: &crate::records::Records,
+    m: &Value,
+    target: &str,
+    owner: &str,
+    page: &Page,
+) -> Result<BTreeSet<usize>> {
+    let mut lines = BTreeSet::new();
+    for (id, ac) in crate::traceability::metadata_criteria(r, m)? {
+        let p = r.by_id(&id)?;
+        if p.path != owner {
+            continue;
+        }
+        let (line, reqs) = lineage::criterion(r, p, &ac)?;
+        if !reqs.is_empty()
+            && page.claims.iter().any(|c| {
+                c.line == Some(line)
+                    && matches!(c.classification, Classification::Supported)
+                    && c.support.iter().any(|e| {
+                        original(e)
+                            && (e["kind"] != "upstream"
+                                || reqs
+                                    .iter()
+                                    .any(|d| e["path"] == d.path && e["sha256"] == d.hash))
+                    })
+            })
+            && reqs.iter().all(|req| {
+                resolve(
+                    w,
+                    &req.path,
+                    &req.hash,
+                    &mut BTreeSet::from([target.to_owned(), p.path.clone()]),
+                )
+                .is_ok()
+            })
+        {
+            lines.insert(line);
+        }
+    }
+    Ok(lines)
+}
+
 pub(crate) fn bind(w: &Workspace, p: &mut Packet) -> Result<()> {
     let m = parse_note(&p.candidate)?.0;
-    let lineage = std::cell::OnceCell::new();
+    if !p
+        .sources
+        .iter()
+        .any(|s| s.path.starts_with("04_Requirements/") || s.path.starts_with("05_Backlog/"))
+    {
+        return Ok(());
+    }
+    let mut r = crate::records::Records::for_edit(w)?;
+    let lineage = parents(&r, &m, &p.path)?;
+    let units = lineage::unit_requirements(&mut r, p, &m)?;
     for (index, s) in p.sources.iter().enumerate() {
-        if !(s.path.starts_with("04_Requirements/") || s.path.starts_with("05_Backlog/")) {
+        if !lineage.contains(&s.path) {
             continue;
         }
-        if !lineage
-            .get_or_init(|| {
-                crate::records::Records::for_edit(w)
-                    .and_then(|r| parents(&r, &m, &p.path))
-                    .unwrap_or_default()
-            })
-            .contains(&s.path)
-        {
-            continue;
-        }
+        let excluded_units = units
+            .iter()
+            .filter_map(|(u, paths)| (!paths.contains(&s.path)).then_some(*u))
+            .collect::<BTreeSet<_>>();
         let ranges = p.eligible_ranges(index, &m);
         if ranges.is_empty() {
             continue;
@@ -514,6 +572,11 @@ pub(crate) fn bind(w: &Workspace, p: &mut Packet) -> Result<()> {
             resolve(w, &s.path, &s.sha256, &mut BTreeSet::from([p.path.clone()]))
         else {
             continue;
+        };
+        let ac = if m["type"] == "testcase" {
+            Some(acceptance(w, &r, &m, &p.path, &s.path, &page)?)
+        } else {
+            None
         };
         for c in page.claims {
             let Some(line) = c.line else { continue };
@@ -525,11 +588,9 @@ pub(crate) fn bind(w: &Workspace, p: &mut Packet) -> Result<()> {
             {
                 continue;
             }
-            if m["type"] == "testcase"
-                && !p
-                    .reviewed_ac_lines
-                    .get(&s.path)
-                    .is_some_and(|lines| lines.contains(&line))
+            if ac
+                .as_ref()
+                .is_some_and(|lines| structural || !lines.contains(&line))
             {
                 continue;
             }
@@ -537,7 +598,14 @@ pub(crate) fn bind(w: &Workspace, p: &mut Packet) -> Result<()> {
             if roots(&c.support).any(|e| e["kind"] == "decision" && !p.covers_decision(e)) {
                 continue;
             }
+            if ac.is_some() {
+                p.reviewed_ac_lines
+                    .entry(s.path.clone())
+                    .or_default()
+                    .insert(line);
+            }
             p.inherited.push(Inherited {
+                excluded_units: excluded_units.clone(),
                 path: s.path.clone(),
                 proof: proof.sha256.clone(),
                 document_id: page.document_id.clone(),
@@ -553,8 +621,11 @@ pub(crate) fn bind(w: &Workspace, p: &mut Packet) -> Result<()> {
     Ok(())
 }
 
-pub(crate) fn eligible(p: &Packet, e: &Support) -> bool {
-    if p.authoring_version != Some(crate::grounding::STANDARD_VERSION) {
+pub(crate) fn eligible(p: &Packet, unit: usize, e: &Support) -> bool {
+    if !matches!(
+        p.authoring_version,
+        Some(4 | crate::grounding::STANDARD_VERSION)
+    ) {
         return false;
     }
     let (Some(a), Some(b)) = (e.start_line, e.end_line) else {
@@ -578,7 +649,7 @@ pub(crate) fn eligible(p: &Packet, e: &Support) -> bool {
         let Some(c) = p
             .inherited
             .iter()
-            .find(|c| c.path == e.path && c.line == i + 1)
+            .find(|c| c.path == e.path && c.line == i + 1 && !c.excluded_units.contains(&unit))
         else {
             return false;
         };
@@ -654,10 +725,13 @@ impl Reference {
                 &self.sha256,
                 &mut BTreeSet::from([path.to_string()]),
             )?;
+            let records = crate::records::Records::for_edit(w)?;
             ensure!(
                 Some(receipt.sha256) == self.proof
-                    && parents(&crate::records::Records::for_edit(w)?, m, path)?
-                        .contains(&self.path)
+                    && (m["type"] != "testcase"
+                        || acceptance(w, &records, m, path, &self.path, &page)?
+                            .contains(&(self.first as usize)))
+                    && parents(&records, m, path)?.contains(&self.path)
                     && page
                         .claims
                         .iter()
@@ -680,18 +754,8 @@ impl Reference {
                 let source = crate::tools::string(edge, "path")?;
                 ensure!(source != path && !reserved(source), "Cyclic claim basis");
                 if edge["kind"] == "decision" {
-                    let q = crate::tools::string(&edge["decision"], "path")?;
-                    let question = w.read(q)?;
-                    ensure!(
-                        edge["decision"]["sha256"] == hash(question.as_bytes()),
-                        "Decision changed"
-                    );
-                    items.push((
-                        q.into(),
-                        hash(question.as_bytes()),
-                        1,
-                        question.lines().count() as u64,
-                    ));
+                    items.extend(decision_pair(w, path, m, edge)?);
+                    continue;
                 }
                 items.push((
                     source.into(),
@@ -705,6 +769,89 @@ impl Reference {
         items.dedup();
         Ok(items)
     }
+}
+
+/// A raw range can select the same supported parent assertion as a handle.
+/// Carry only its verified published spans, never other lines from the
+/// original, and only for a target explicitly in the decision's scope.
+pub(crate) fn selected_decisions(
+    w: &Workspace,
+    handles: &Handles,
+    target: &str,
+    m: &Value,
+    ranges: &BTreeMap<(String, u64, u64), Value>,
+) -> Result<BTreeSet<(String, String, u64, u64)>> {
+    let mut selected = BTreeSet::new();
+    let inventory = std::cell::OnceCell::new();
+    for ((path, lo, hi), range) in ranges {
+        if !path.starts_with("04_Requirements/") && !path.starts_with("05_Backlog/") {
+            continue;
+        }
+        let Some(records) = inventory.get_or_init(|| crate::records::Records::for_edit(w).ok())
+        else {
+            continue;
+        };
+        if !parents(records, m, target)?.contains(path) {
+            continue;
+        }
+        let sha = crate::tools::string(range, "sha256")?;
+        let Ok((receipt, page)) = resolve(w, path, sha, &mut BTreeSet::from([target.into()]))
+        else {
+            continue;
+        };
+        let lines = if m["type"] == "testcase" {
+            Some(acceptance(w, records, m, target, path, &page)?)
+        } else {
+            None
+        };
+        for claim in page.claims {
+            let Some(n) = claim.line else { continue };
+            if !matches!(claim.classification, Classification::Supported)
+                || !(*lo..=*hi).contains(&(n as u64))
+                || lines.as_ref().is_some_and(|set| !set.contains(&n))
+                || !handles.values().any(|h| {
+                    h.path == *path
+                        && h.first == n as u64
+                        && h.sha256 == sha
+                        && h.proof.as_ref() == Some(&receipt.sha256)
+                })
+            {
+                continue;
+            }
+            for edge in roots(&claim.support).filter(|e| e["kind"] == "decision") {
+                let q = crate::records::read(w, crate::tools::string(&edge["decision"], "path")?)?;
+                if !crate::clarification::declared_impact(records, &q)?.contains_key(target) {
+                    continue;
+                }
+                selected.extend(decision_pair(w, target, m, edge)?);
+            }
+        }
+    }
+    Ok(selected)
+}
+
+fn decision_pair(
+    w: &Workspace,
+    target: &str,
+    m: &Value,
+    edge: &Value,
+) -> Result<Vec<(String, String, u64, u64)>> {
+    let q = &edge["decision"];
+    let path = crate::tools::string(q, "path")?;
+    let pin = Reference {
+        path: path.into(),
+        sha256: crate::tools::string(q, "sha256")?.into(),
+        first: 1,
+        last: w.read(path)?.lines().count() as u64,
+        proof: None,
+        decision: Some((
+            crate::tools::string(edge, "path")?.into(),
+            crate::tools::string(edge, "sha256")?.into(),
+            edge["start_line"].as_u64().context("Decision start")?,
+            edge["end_line"].as_u64().context("Decision end")?,
+        )),
+    };
+    pin.expand(w, target, m, true)
 }
 
 pub(crate) fn read_claims(

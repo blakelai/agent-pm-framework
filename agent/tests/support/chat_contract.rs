@@ -3353,12 +3353,12 @@ async fn ordinary_chat_brd_separates_open_choices_from_unsupported_decisions() {
                 packet.authoring_sha256,
                 Some(workspace::hash(selected.as_bytes()))
             );
-            assert_eq!(packet.authoring_version, Some(4));
+            assert_eq!(packet.authoring_version, Some(5));
             let mut stale = packet.clone();
             stale.authoring_version = Some(2);
             assert!(stale.fingerprint().is_err());
             let policy = packet.policy();
-            assert!(policy.contains("Document Authoring Standard v4"));
+            assert!(policy.contains("Document Authoring Standard v5"));
             server.abort();
         }
     }
@@ -5173,3 +5173,6 @@ async fn generated_heading_is_only_context_even_without_pending_questions() {
         server.abort();
     }
 }
+
+#[path = "claim_lineage.rs"]
+mod claim_lineage;

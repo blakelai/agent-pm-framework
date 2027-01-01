@@ -1,8 +1,50 @@
-//! A revision may discuss an imperfect proposal. A save needs a closed
-//! observation intent bound to the exact reviewed physical declaration.
+//! Current derived designs bind reviewed declarations. The historical
+//! interpreter below retains the closed observation grammar for replay.
 use super::*;
 mod intent;
 use intent::Criterion;
+
+/// A wholly inherited test must substantiate every mapped declaration.
+/// Original-backed designs retain independent per-unit quotation checks.
+/// The Reviewer assesses whether the steps faithfully exercise the AC.
+pub(super) fn check_coverage(
+    packet: &Packet,
+    meta: &Value,
+    assessments: &[Assessment],
+) -> Result<()> {
+    let Some(ids) = meta["covers_ac"].as_array().filter(|v| !v.is_empty()) else {
+        return Ok(());
+    };
+    let mut credited = BTreeSet::new();
+    for a in assessments
+        .iter()
+        .filter(|a| matches!(a.classification, Classification::Supported))
+    {
+        for e in &a.evidence {
+            if crate::claims::primary(&e.path) && packet.independent_quote(e, false) {
+                return Ok(());
+            }
+            if let (Some(lo), Some(hi), Some(lines)) = (
+                e.start_line,
+                e.end_line,
+                packet.reviewed_ac_lines.get(&e.path),
+            ) && crate::claims::eligible(packet, a.unit_id, e)
+            {
+                credited.extend(
+                    lines
+                        .iter()
+                        .filter(|n| (lo..=hi).contains(*n))
+                        .map(|n| (&e.path, *n)),
+                );
+            }
+        }
+    }
+    ensure!(
+        credited.len() == ids.len(),
+        "Cite the exact reviewed declaration for each covered AC or supply original evidence"
+    );
+    Ok(())
+}
 
 pub(super) fn eligible(
     packet: &Packet,

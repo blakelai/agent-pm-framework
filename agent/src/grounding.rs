@@ -3,7 +3,7 @@ mod document;
 pub mod package_forecast;
 mod protocol;
 pub use document::Contract;
-pub(crate) use document::{STANDARD, STANDARD_VERSION, current_standard};
+pub(crate) use document::{STANDARD, STANDARD_VERSION, reusable_policy};
 mod test_design;
 mod wire;
 use crate::{
@@ -659,83 +659,13 @@ fn package_lines(w: &Workspace, meta: &Value, citations: &[Value]) -> Result<()>
     Ok(())
 }
 
-pub(crate) fn design_lineage(
-    records: &crate::records::Records,
-    meta: &Value,
-    citations: &[Value],
-) -> Result<Vec<crate::workspace::Document>> {
-    let kind = tools::string(meta, "type")?;
-    let mut current = meta;
-    let mut lineage = Vec::new();
-    while let Some((field, expected)) = design_parent(tools::string(current, "type")?) {
-        let scoped = field == "requirements"
-            && current["covers_ac"]
-                .as_array()
-                .is_some_and(|v| !v.is_empty());
-        let mut parents = if scoped {
-            crate::traceability::case_scope(records, current)?.requirements
-        } else {
-            records.targets(current.get(field), &[expected])?
-        };
-        ensure!(
-            parents.len() == 1,
-            "Scoped design needs one explicit {expected} in {field}"
-        );
-        let parent = parents.remove(0);
-        crate::records::positive_version(&parent.metadata)?;
-        // The owning PBI supplies the first requirement pin for an AC case.
-        if !scoped && lineage.is_empty() {
-            ensure!(
-                citations
-                    .iter()
-                    .any(|c| c["path"] == parent.path && c["sha256"] == parent.hash),
-                "Pin the current parent {expected} at {}",
-                parent.path
-            );
-        } else if !scoped {
-            ensure!(
-                current["sources"].as_array().is_some_and(|links| links
-                    .iter()
-                    .any(|link| link["resource"] == parent.path && link["sha256"] == parent.hash)),
-                "Parent lineage changed or lacks a source pin at {}",
-                parent.path
-            );
-        }
-        lineage.push(parent);
-        current = &lineage.last().unwrap().metadata;
-    }
-    if kind == "pbi" {
-        let parents = if meta["parents"].as_array().is_none_or(Vec::is_empty) {
-            vec![lineage[1].clone()]
-        } else {
-            records.targets(meta.get("parents"), &["prd"])?
-        };
-        ensure!(
-            parents.len() == 1 && parents[0].path == lineage[1].path,
-            "PBI must retain its requirement's PRD parent"
-        );
-        ensure!(
-            meta["work_type"] == "feature" && meta["delivery_status"] == "proposed",
-            "Only proposed feature design is eligible"
-        );
-    }
-    Ok(lineage)
-}
-
-/// A PBI cited by a test design is a parallel trace to its requirement.
-pub(crate) fn testcase_acceptance_parent(
+/// Compatibility for untyped legacy cases identified by a body label.
+pub(crate) fn legacy_acceptance_parent(
     records: &crate::records::Records,
     candidate: &crate::workspace::Document,
     citations: &[Value],
     lineage: &[crate::workspace::Document],
 ) -> Result<Option<crate::workspace::Document>> {
-    let claims_coverage = match candidate.metadata.get("covers_ac") {
-        None => false,
-        Some(value) => !value
-            .as_array()
-            .context("covers_ac must be a list")?
-            .is_empty(),
-    };
     let mut paths = crate::validation::scope_dependencies(records, candidate)?;
     paths.extend(
         citations
@@ -747,10 +677,6 @@ pub(crate) fn testcase_acceptance_parent(
         .iter()
         .filter(|d| d.kind == "pbi" && paths.contains(&d.path));
     let Some(pbi) = pbis.next() else {
-        ensure!(
-            !claims_coverage,
-            "Read and pin the acceptance item named in covers_ac"
-        );
         return Ok(None);
     };
     ensure!(
@@ -792,20 +718,6 @@ pub(crate) fn testcase_acceptance_parent(
                     .any(|pin| pin["resource"] == parent.path && pin["sha256"] == parent.hash)),
             "Acceptance item must retain the same current requirement and PRD"
         );
-    }
-    if claims_coverage {
-        let criteria = crate::traceability::case_criteria(records, candidate)?;
-        ensure!(
-            !criteria.is_empty() && criteria.iter().all(|(id, _)| Some(id) == pbi.id.as_ref()),
-            "Scoped covers_ac must identify criteria on the single pinned acceptance item"
-        );
-        for ac in crate::traceability::declared_criteria(&candidate.body) {
-            ensure!(
-                criteria.contains(&(pbi.id.clone().context("Missing PBI ID")?, ac.clone())),
-                "Body declares {ac} outside covers_ac"
-            );
-        }
-        return Ok(Some(pbi.clone()));
     }
     // Legacy cases identified their acceptance criteria in the body.
     let ids = regex::Regex::new(r"\bAC-[0-9]+\b")?;
@@ -1152,7 +1064,11 @@ impl Packet {
             crate::records::positive_version(&parents[0].metadata)?;
             parents
         } else {
-            design_lineage(&records, &meta, citations)?
+            crate::claims::lineage::design(
+                &records,
+                &crate::records::parse_document(path, &candidate)?,
+                citations,
+            )?
         };
         if !lineage.is_empty() {
             ensure!(
@@ -1163,17 +1079,6 @@ impl Packet {
         }
         let affected = lineage.last().map(|d| d.path.clone());
         let affected_path = affected.as_deref().unwrap_or(path);
-        let mut lineage = lineage;
-        if identity.1 == "testcase"
-            && let Some(pbi) = testcase_acceptance_parent(
-                &records,
-                &crate::records::parse_document(path, &candidate)?,
-                citations,
-                &lineage,
-            )?
-        {
-            lineage.insert(0, pbi);
-        }
         let crate::clarification::ProvisionalScope {
             roots,
             questions: pending,
@@ -3000,12 +2905,15 @@ fn check_decoded(
     let partial_overlap = normalize_evidence(packet, &mut review, historical)?;
     let (metadata, body) = parse_note(&packet.candidate)?;
     let provisional = metadata.get("pending_decisions").is_some();
-    if provisional
-        && metadata["type"] == "testcase"
+    if metadata["type"] == "testcase"
         && policy == Interpretation::Current
         && matches!(review.decision, Decision::Supported)
     {
-        test_design::check_save(packet, &metadata, &review.assessments)?;
+        if packet.authoring_version == Some(STANDARD_VERSION) {
+            test_design::check_coverage(packet, &metadata, &review.assessments)?;
+        } else if provisional {
+            test_design::check_save(packet, &metadata, &review.assessments)?;
+        }
     }
     let mut short_span = None;
     if let Some(path) = metadata["capacity_source"].as_str()
@@ -3329,26 +3237,21 @@ fn check_decoded(
                                 .any(|e| package_quote(packet, p, k, e))
                         })
                     })) && (marker_only
-                        || assessment.evidence.iter().any(|e| (test_design::eligible(
-                            packet,
-                            e,
-                            &review.decision,
-                            policy
-                        ) || crate::claims::eligible(
-                            packet, e
-                        ) || crate::claims::primary(
-                            &e.path
-                        ) || packet.authoring_version
+                        || assessment.evidence.iter().any(|e| (packet.authoring_version
                             != Some(STANDARD_VERSION)
-                            && (!provisional
-                                || !first
-                                    && !deferred_brd
-                                    && !standalone
-                                    && !discussion_pair(&metadata, &packet.path)
-                                    && metadata["type"]
-                                        .as_str()
-                                        .and_then(design_parent)
-                                        .is_none()))
+                            && test_design::eligible(packet, e, &review.decision, policy)
+                            || crate::claims::eligible(packet, assessment.unit_id, e)
+                            || crate::claims::primary(&e.path)
+                            || !matches!(packet.authoring_version, Some(4 | STANDARD_VERSION))
+                                && (!provisional
+                                    || !first
+                                        && !deferred_brd
+                                        && !standalone
+                                        && !discussion_pair(&metadata, &packet.path)
+                                        && metadata["type"]
+                                            .as_str()
+                                            .and_then(design_parent)
+                                            .is_none()))
                             && packet.independent_quote(e, false))),
                     "Supported candidate unit {} requires source quotations independent of any pending question. Cite an eligible original, verified inherited line or reviewed AC for derived test design",
                     assessment.unit_id

@@ -1182,14 +1182,7 @@ fn pending_inventory(
                 .iter()
                 .map(|s| json!({"path":s["resource"],"sha256":s["sha256"]}))
                 .collect::<Vec<_>>();
-            let mut lineage = crate::grounding::design_lineage(records, m, &pins)?;
-            if d.kind == "testcase"
-                && let Some(pbi) =
-                    crate::grounding::testcase_acceptance_parent(records, d, &pins, &lineage)?
-            {
-                lineage.insert(0, pbi);
-            }
-            lineage
+            crate::claims::lineage::design(records, d, &pins)?
         }
         _ => return Ok(declared),
     };
@@ -1209,7 +1202,7 @@ fn pending_inventory(
                 "Package hold is outside its BRD"
             );
             parent.path.clone()
-        } else if let Some(root) = context.pending_root(&d.path, &parents)? {
+        } else if let Some(root) = context.pending_root(records, &d.path, &parents)? {
             root
         } else {
             continue;

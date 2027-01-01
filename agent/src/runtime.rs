@@ -2929,9 +2929,6 @@ impl Runtime {
         let (mut packet, scoped) = grounding::Packet::document(w, args, s)?;
         packet.bind_standard()?;
         if scoped {
-            if parse_note(&packet.candidate)?.0["type"] == "testcase" {
-                s.bind_reviewed_criteria(w, &mut packet)?;
-            }
             s.bind_pending_dependencies(w, &mut packet, &args["citations"])?;
         }
         crate::claims::bind(w, &mut packet)?;

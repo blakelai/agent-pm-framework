@@ -52,7 +52,32 @@ fn v2() -> &'static Frozen {
     &V2
 }
 
-pub(crate) const STANDARD_VERSION: u8 = 4;
+pub(crate) const STANDARD_VERSION: u8 = 5;
+fn v4() -> &'static Frozen {
+    // v4 used the same effective schema, reviewer and subtype instructions as v3.
+    static V4: std::sync::LazyLock<Frozen> = std::sync::LazyLock::new(|| Frozen {
+        standard: include_str!("../../resources/prompts/reviewer/document-standard-v4.md").into(),
+        ..v3().clone()
+    });
+    &V4
+}
+
+/// Reuse only the selected parent rules whose exact body did not change.
+/// This never certifies an old packet as reviewed under the current version.
+pub(crate) fn reusable_policy(version: u8, digest: &str, meta: &Value) -> bool {
+    if version == STANDARD_VERSION {
+        return current_standard(meta) == digest;
+    }
+    if version != 4 {
+        return false;
+    }
+    let previous = standard(&v4().standard, meta);
+    hash(previous.as_bytes()) == digest
+        && previous
+            .lines()
+            .skip(1)
+            .eq(standard(STANDARD, meta).lines().skip(1))
+}
 pub(crate) fn current_standard(meta: &Value) -> String {
     hash(standard(STANDARD, meta).as_bytes())
 }
@@ -93,6 +118,7 @@ impl Packet {
             (Contract::DocumentV2, None, true) => Some(v1()),
             (Contract::DocumentV2, Some(2), _) => Some(v2()),
             (Contract::DocumentV2, Some(3), _) => Some(v3()),
+            (Contract::DocumentV2, Some(4), _) => Some(v4()),
             _ => None,
         }
     }
@@ -304,6 +330,20 @@ mod tests {
             hash(v2().standard.as_bytes()),
             "23b6724105d36ae4ad03c47cf59c31b4918a03d4cb59dd51a03a8bdf0dde06e4"
         );
+    }
+
+    #[test]
+    fn v4_parent_rules_are_selective() {
+        assert_eq!(
+            hash(v4().standard.as_bytes()),
+            "b2c6fd2dde3937ba6c15bee7836b68ad901f057cc0a146492d672fc982c1adc1"
+        );
+        for kind in ["testcase", "pbi", "requirement"] {
+            let meta = json!({"type":kind});
+            let prior = hash(standard(&v4().standard, &meta).as_bytes());
+            assert_eq!(reusable_policy(4, &prior, &meta), kind != "testcase");
+            assert!(!reusable_policy(4, "changed", &meta));
+        }
     }
 
     #[test]

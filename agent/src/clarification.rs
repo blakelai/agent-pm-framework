@@ -973,7 +973,7 @@ fn independent_case(
     if siblings.is_empty() {
         return Ok(false);
     }
-    let roots = active_roots(r, &q.metadata)?;
+    let roots = VerifiedDecisionContext::resolve(r, q)?.direct;
     if roots.is_empty() || !roots.is_subset(&siblings) {
         return Ok(false);
     }
@@ -1177,7 +1177,7 @@ pub(crate) fn provisional_questions(
                 q.path
             );
             let affected_path = context
-                .pending_root(path, parents)?
+                .pending_root(&records, path, parents)?
                 .with_context(|| format!("Unresolved dependency blocks this draft: {}", q.path))?;
             context.admit(&records, session, &affected_path, citations)?;
             roots.insert(records::string(&q.metadata, "id")?, affected_path.clone());
@@ -1402,13 +1402,19 @@ impl<'a> VerifiedDecisionContext<'a> {
     }
     // Parents run from the immediate dependency to the design root. Only
     // the segment descended from a declared target inherits this Question.
-    pub(crate) fn pending_root(&self, path: &str, parents: &[Document]) -> Result<Option<String>> {
+    pub(crate) fn pending_root(
+        &self,
+        records: &Records,
+        path: &str,
+        parents: &[Document],
+    ) -> Result<Option<String>> {
         let q = self.question;
-        let Some(index) = parents.iter().rposition(|d| self.direct.contains(&d.path)) else {
+        let segment = crate::claims::lineage::segment(records, parents, &self.direct)?;
+        let Some(ancestor) = segment.first() else {
             return Ok(self.direct.contains(path).then(|| path.to_owned()));
         };
-        let root = &parents[index].path;
-        for d in &parents[..=index] {
+        let root = &ancestor.path;
+        for d in segment {
             let matching = d.metadata["pending_decisions"]
                 .as_array()
                 .into_iter()
