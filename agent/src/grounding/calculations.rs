@@ -1,6 +1,7 @@
 //! A named expression occupies a whole line. Its preceding authored unit
 //! owns applicability. Neither a citation nor a computed total assigns work.
 use super::*;
+pub(crate) mod operands;
 use crate::schedule::{PEOPLE, PLANNING};
 const PROJECT: &str = "00_Governance/Project.md";
 const CALENDAR: &str = "06_Delivery/Iterations.md";
@@ -24,6 +25,8 @@ enum Operation {
     Compare {
         periods: Vec<i64>,
         demand: Vec<[f64; 2]>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        estimate: Option<Value>,
     },
     Pert {
         optimistic: f64,
@@ -73,10 +76,15 @@ fn label(s: &str) -> bool {
 /// Recognize complete date tokens before intervals. Ambiguous chains
 /// cannot be split into independent operands. Each interval gets its own
 /// unique, ordered half-open byte span within the already pinned UTF-8 line.
-fn demand_spans(line: &str, expected: &[[f64; 2]]) -> Result<Vec<[usize; 2]>> {
-    let token = regex::Regex::new(
+type Intervals = (Vec<[f64; 2]>, Vec<[usize; 2]>);
+fn intervals(line: &str) -> Result<Intervals> {
+    let mut pairs = vec![];
+    static TOKEN: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(
         r"[0-9]{4}(?:-[0-9]{1,2}-|/[0-9]{1,2}/)[0-9]{1,2}|([0-9]+(?:\.[0-9]+)?)\s*[–～~-]\s*([0-9]+(?:\.[0-9]+)?)",
-    )?;
+    ).unwrap()
+    });
+    let token = &*TOKEN;
     let mut spans = Vec::new();
     for c in token.captures_iter(line) {
         let Some(low) = c.get(1) else { continue };
@@ -98,13 +106,19 @@ fn demand_spans(line: &str, expected: &[[f64; 2]]) -> Result<Vec<[usize; 2]>> {
             "Ambiguous or overlapping interval at byte {start}. Use separate nonnegative low–high pairs"
         );
         let pair = [low.as_str().parse::<f64>()?, high.as_str().parse::<f64>()?];
-        ensure!(
-            expected.get(spans.len()) == Some(&pair),
-            "demand[{}] at bytes {start}..{end} expected {pair:?}, got {:?}. Supply every interval once in source order",
-            spans.len(),
-            expected.get(spans.len())
-        );
+        pairs.push(pair);
         spans.push([start, end]);
+    }
+    Ok((pairs, spans))
+}
+fn demand_spans(line: &str, expected: &[[f64; 2]]) -> Result<Vec<[usize; 2]>> {
+    let (pairs, spans) = intervals(line)?;
+    for (i, (pair, [start, end])) in pairs.iter().zip(&spans).enumerate() {
+        ensure!(
+            expected.get(i) == Some(pair),
+            "demand[{i}] at bytes {start}..{end} expected {pair:?}, got {:?}. Supply every interval once in source order",
+            expected.get(i)
+        );
     }
     ensure!(
         spans.len() == expected.len(),
@@ -134,7 +148,7 @@ fn description(s: &str) -> bool {
 
 // Both a draft and a later audit select the physical row. A PBI row always
 // prices that entire PBI. Its role and scope are never supplied by a caller.
-fn estimate(text: &str, path: &str, line: usize) -> Result<Value> {
+pub(crate) fn estimate(text: &str, path: &str, line: usize) -> Result<Value> {
     let normalized = text.replace("\r\n", "\n");
     let text = normalized.as_str();
     let row = text
@@ -218,8 +232,15 @@ fn evaluate(w: &Workspace, m: &Value, d: &Definition) -> Result<(Value, String)>
     );
     let text = pinned(w, m, &d.source, d.line)?;
     let people_input = d.source == PEOPLE && matches!(d.operation, Operation::Capacity { .. });
-    let package =
-        d.source.starts_with("05_Backlog/") && matches!(d.operation, Operation::Pert { .. });
+    let package = d.source.starts_with("05_Backlog/")
+        && matches!(
+            d.operation,
+            Operation::Pert { .. }
+                | Operation::Compare {
+                    estimate: Some(_),
+                    ..
+                }
+        );
     if package {
         crate::claims::reviewed_estimate(w, &d.source, &hash(text.as_bytes()), d.line)
             .with_context(|| {
@@ -336,15 +357,41 @@ fn evaluate(w: &Workspace, m: &Value, d: &Definition) -> Result<(Value, String)>
             proof["inputs"] = json!({"settings":allocation::snapshot(w),"calendar":hash(calendar.as_bytes()),"rows":selected,"formula_line":formula,"formula":"sum((fte * workdays - absence) * focus * (1 - reserve))"});
             proof["capacity"] = json!(round(total));
             display += &format!(" · total {total:.2}");
-            if let Operation::Compare { demand, .. } = &d.operation {
+            if let Operation::Compare {
+                demand,
+                estimate: pricing,
+                ..
+            } = &d.operation
+            {
                 ensure!(
                     !demand.is_empty() && demand.len() <= 64,
                     "Supply 1–64 demand intervals"
                 );
-                proof["demand_byte_spans"] = json!(
-                    demand_spans(line, demand)
-                        .with_context(|| format!("{}:{}", d.source, d.line))?
-                );
+                if let Some(quoted) = pricing {
+                    let actual = estimate(&text, &d.source, d.line)?;
+                    ensure!(
+                        &actual == quoted && actual["role"] == d.role,
+                        "Selected estimate scope or role changed"
+                    );
+                    let op = &actual["operation"];
+                    let value = crate::planning::pert(
+                        op["optimistic"].as_f64().context("O")?,
+                        op["likely"].as_f64().context("M")?,
+                        op["pessimistic"].as_f64().context("P")?,
+                    )?;
+                    ensure!(
+                        demand == &[[value, value]],
+                        "Demand must equal the original expected effort"
+                    );
+                    proof["estimate"] = actual.clone();
+                    display +=
+                        &format!(" · {} · PERT {value:.2}", tools::string(&actual, "scope")?);
+                } else {
+                    proof["demand_byte_spans"] = json!(
+                        demand_spans(line, demand)
+                            .with_context(|| format!("{}:{}", d.source, d.line))?
+                    );
+                }
                 let b = balance(total, demand)?;
                 display += &format!(
                     " · demand {}–{} · capacity − low {:+.2} · capacity − high {:+.2}",
@@ -640,7 +687,8 @@ mod tests {
     }
     #[test]
     fn settings_and_demand_are_named_not_operands_from_prose() -> Result<()> {
-        let (_d, w, mut m, path) = source("項目 12～18、18～26、10～16、8～14、8～15\nQA unknown");
+        let (_d, w, mut m, path) =
+            source("開發人日 12～18、18～26、10～16、8～14、8～15\nQA unknown");
         let mut people = String::from(
             "---\ntype: Reference\n---\n\n| Person | Role | Sprint | Project | FTE | Workdays | Absence | Focus | Reserve |\n|---|---|---|---|---|---|---|---|---|\n",
         );
@@ -673,6 +721,25 @@ mod tests {
             m["evidence_ranges"].as_array_mut().unwrap().push(json!({"path":key,"sha256":hash(text.as_bytes()),"start_line":1,"end_line":text.lines().count()}));
         }
         m["calculations"] = json!([{"name":"dev","scope":"五項","role":"開發","source":path,"line":1,"operation":{"op":"compare","periods":[1,2,3,4],"demand":[[12,18],[18,26],[10,16],[8,14],[8,15]]}}]);
+        let totals = operands::choices(&w, PEOPLE, "Rcap", 1, 400)?;
+        assert_eq!(totals.len(), 5);
+        let all = &totals.last().unwrap().row;
+        assert_eq!(all["value"], 80.58);
+        assert_eq!(all["periods"], json!([1, 2, 3, 4]));
+        assert!(operands::choices(&w, PEOPLE, "Rcap", 1, 3)?.is_empty());
+        let interval = operands::choices(&w, &path, "Rline", 1, 2)?;
+        assert_eq!(interval.len(), 1);
+        assert_eq!(interval[0].row["role"], "開發");
+        assert_eq!(
+            serde_json::from_value::<Vec<[f64; 2]>>(interval[0].row["demand"].clone())?,
+            serde_json::from_value::<Vec<[f64; 2]>>(
+                m["calculations"][0]["operation"]["demand"].clone()
+            )?
+        );
+        assert_ne!(
+            operands::choices(&w, &path, "Rother", 1, 1)?[0].row["operand_ref"],
+            interval[0].row["operand_ref"]
+        );
         // G32/33/35/37/44/45. Constants, labels, order and sprint
         // numbers in surrounding prose must not become operands.
         for scope in [

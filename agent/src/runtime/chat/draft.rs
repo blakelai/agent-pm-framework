@@ -134,6 +134,11 @@ impl Session {
             ranges.insert((p.path.clone(),first,last),json!({"path":p.path,"version":version,"sha256":p.sha256,"start_line":first,"end_line":last}));
             citations.insert(p.path.clone(), json!({"path":p.path,"sha256":p.sha256}));
         }
+        operands::expand(chat, w, &path, &mut meta, &mut ranges)?;
+        for row in ranges.values() {
+            let path = tools::string(row, "path")?;
+            citations.insert(path.to_owned(), json!({"path":path,"sha256":row["sha256"]}));
+        }
         resolved.extend(crate::claims::selected_decisions(
             w,
             &chat.references,

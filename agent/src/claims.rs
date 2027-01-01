@@ -674,7 +674,7 @@ fn estimate_units(m: &Value, path: &str) -> BTreeMap<usize, BTreeSet<usize>> {
     {
         let def = &proof["definition"];
         if def["source"] == path
-            && def["operation"]["op"] == "pert"
+            && (def["operation"]["op"] == "pert" || def["operation"].get("estimate").is_some())
             && let (Some(line), Some(output)) = (def["line"].as_u64(), proof["unit_id"].as_u64())
             && output > 1
         {
@@ -1167,25 +1167,6 @@ pub(crate) fn published_base(r: &Value) -> Result<String> {
     digest((&r, Some(&r.sha256)))
 }
 
-#[cfg(test)]
-mod estimate_tests {
-    use super::*;
-    #[test]
-    fn estimated_rows_belong_only_to_the_matching_scope_units() {
-        let path = "05_Backlog/PBI-MIX.md";
-        let proof = |unit, line, source| json!({"definition":{"source":source,"line":line,"operation":{"op":"pert"}},"unit_id":unit});
-        let mut m = json!({"type":"delivery_plan","calculation_proofs":{
-            "dev":proof(3,33,path),"qa":proof(5,34,path),"other":proof(7,33,"05_Backlog/PBI-OTHER.md")
-        }});
-        assert_eq!(
-            estimate_units(&m, path),
-            BTreeMap::from([(33, BTreeSet::from([2])), (34, BTreeSet::from([4]))])
-        );
-        m["type"] = json!("testcase");
-        assert!(estimate_units(&m, path).is_empty());
-    }
-}
-
 /// A current, wholly selected set of reviewed assertions does not import
 /// unrelated open choices from the rest of its document. This projection
 /// never grants support to a candidate unit or bypasses a typed edge.
@@ -1233,4 +1214,23 @@ pub(crate) fn scoped_sources(w: &Workspace, target: &str, m: &Value) -> BTreeSet
             (found && all).then(|| path.to_owned())
         })
         .collect()
+}
+
+#[cfg(test)]
+mod estimate_tests {
+    use super::*;
+    #[test]
+    fn estimated_rows_belong_only_to_the_matching_scope_units() {
+        let path = "05_Backlog/PBI-MIX.md";
+        let proof = |unit, line, source| json!({"definition":{"source":source,"line":line,"operation":{"op":"pert"}},"unit_id":unit});
+        let mut m = json!({"type":"delivery_plan","calculation_proofs":{
+            "dev":proof(3,33,path),"qa":proof(5,34,path),"other":proof(7,33,"05_Backlog/PBI-OTHER.md")
+        }});
+        assert_eq!(
+            estimate_units(&m, path),
+            BTreeMap::from([(33, BTreeSet::from([2])), (34, BTreeSet::from([4]))])
+        );
+        m["type"] = json!("testcase");
+        assert!(estimate_units(&m, path).is_empty());
+    }
 }

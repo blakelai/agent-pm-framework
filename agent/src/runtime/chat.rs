@@ -11,6 +11,7 @@ mod handoff;
 mod interaction;
 mod links;
 mod methods;
+mod operands;
 pub(super) use methods::Selection;
 pub(super) mod requests;
 use std::collections::BTreeMap;
@@ -452,6 +453,16 @@ impl Execution<'_> {
                 } else {
                     self.rt.mcp.call(name, args.clone()).await?
                 };
+                if name == "pm"
+                    && args["command"] == "plan"
+                    && let Ok(data) =
+                        discovery::read(w, self.s, &json!({"target":crate::schedule::PEOPLE})).await
+                {
+                    result["operands"] = data["operands"].clone();
+                    if let Some(issue) = data.get("operand_issue") {
+                        result["operand_issue"] = issue.clone()
+                    }
+                }
                 if args["command"] == "validate" {
                     result["valid"] = json!(result["exit_code"] == 0);
                 }

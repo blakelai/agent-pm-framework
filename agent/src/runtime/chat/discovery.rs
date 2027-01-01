@@ -226,7 +226,7 @@ pub(super) async fn read(w: &Workspace, s: &mut Session, a: &Value) -> Result<Va
     crate::claims::read_claims(w, &session, &mut s.state().references, &mut result)?;
     let proof_base = crate::claims::base(w, &path)?;
     s.state().pins.insert(
-        handle,
+        handle.clone(),
         Pin {
             path,
             sha256,
@@ -235,5 +235,8 @@ pub(super) async fn read(w: &Workspace, s: &mut Session, a: &Value) -> Result<Va
             proof_base,
         },
     );
+    if let Some(pin) = s.state().pins.get(&handle) {
+        operands::offer(w, pin, &handle, &mut result);
+    }
     Ok(result)
 }

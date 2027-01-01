@@ -93,7 +93,7 @@ fn fields() -> Value {
             "capacity",
         ],
     );
-    let mut v = json!({"type":{"enum":KINDS},"title":text(),"context":text(),"requirement_kind":{"enum":["FR","NFR"]},"work_type":{"enum":["feature","enabler","bug","spike","migration"]},"covers_ac":list(ac.clone()),"ac_requirements":list(ac),"advisory_only":{"type":"boolean"},"planning_refs":list(planning),"calculations":list(calculation()),"owner":text(),"due_date":text(),"capacity_observation":observation(),"capacity_source":reference(),"capacity_question":reference(),"forecast_input":text(),"work_packages":list(package)});
+    let mut v = json!({"type":{"enum":KINDS},"title":text(),"context":text(),"requirement_kind":{"enum":["FR","NFR"]},"work_type":{"enum":["feature","enabler","bug","spike","migration"]},"covers_ac":list(ac.clone()),"ac_requirements":list(ac),"advisory_only":{"type":"boolean"},"planning_refs":list(planning),"calculations":list(json!({"anyOf":[operands::schema(),calculation()]})),"owner":text(),"due_date":text(),"capacity_observation":observation(),"capacity_source":reference(),"capacity_question":reference(),"forecast_input":text(),"work_packages":list(package)});
     for key in RELATIONS {
         v[*key] = list(reference());
     }
@@ -240,6 +240,10 @@ pub(super) fn resolve(
     };
     let mut out = vec![];
     for (i, row) in rows.iter().enumerate() {
+        if key == "calculations" && operands::selected(row) {
+            out.push(row.clone());
+            continue;
+        }
         let p = get(row.get("source_ref").unwrap_or(row))
             .with_context(|| format!("metadata.{key}[{i}]"))?;
         ensure!(
@@ -474,6 +478,9 @@ fn project(
                 item["source_ref"] = handle(src.as_str()?, item["line"].as_u64(), None)?;
                 if key == "calculations" {
                     item.as_object_mut()?.remove("scope");
+                    if item["operation"].get("estimate").is_some() {
+                        return None;
+                    }
                     if item["operation"]["op"] == "pert" {
                         item.as_object_mut()?.remove("role");
                         item["operation"] = json!({"op":"pert"});
