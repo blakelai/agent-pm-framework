@@ -108,7 +108,13 @@ pub(crate) fn reusable_policy(version: u8, digest: &str, meta: &Value) -> bool {
         8 => v8(),
         _ => return false,
     };
-    hash(standard(&frozen.standard, meta).as_bytes()) == digest
+    let previous = standard(&frozen.standard, meta);
+    hash(previous.as_bytes()) == digest
+        && (version >= 6
+            || previous
+                .lines()
+                .skip(1)
+                .eq(standard(&v5().standard, meta).lines().skip(1)))
 }
 pub(crate) fn current_standard(meta: &Value) -> String {
     hash(standard(STANDARD, meta).as_bytes())
