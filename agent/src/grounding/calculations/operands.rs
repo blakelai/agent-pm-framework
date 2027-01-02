@@ -263,23 +263,26 @@ pub(super) fn interval_role<'a>(
             ["人日", "PD", "person-days"].into_iter().find_map(|unit| {
                 rest.strip_prefix(unit)
                     .filter(|s| !s.starts_with(|c: char| c.is_ascii_alphabetic()))
-                    .map(|suffix| (role, suffix))
+                    .map(|suffix| (role, i, suffix))
             })
         })
     });
-    let Some((role, suffix)) = labels.next() else {
+    let Some((role, start, suffix)) = labels.next() else {
         return Ok(None);
     };
     ensure!(
         labels.next().is_none() && !roles.iter().any(|r| *r != role && prefix.contains(*r)),
         "Ambiguous demand role"
     );
-    let named = suffix.split_once([':', '：']);
+    // A source citation authorizes the whole physical line. A sentence
+    // boundary cannot discard a second dimension or a corrected label.
+    let label_end = prefix.len() - suffix.len();
     ensure!(
-        suffix.trim().is_empty()
-            || named.is_some_and(|(intro, scope)| !has_dimension(intro) && !has_dimension(scope)),
-        "Ambiguous demand label"
+        !has_dimension(&line[..start]) && !has_dimension(&line[label_end..]),
+        "Multiple demand dimensions on one source line. Select an unambiguous role and unit"
     );
+    let named = suffix.contains([':', '：']);
+    ensure!(suffix.trim().is_empty() || named, "Ambiguous demand label");
     let separator = |c: char| c.is_whitespace() || matches!(c, ',' | '，' | '、' | ';' | '；');
     for window in spans.windows(2) {
         let between = &line[window[0][1]..window[1][0]];
@@ -288,10 +291,7 @@ pub(super) fn interval_role<'a>(
             continue;
         }
         ensure!(
-            named.is_some()
-                && between.contains([';', '；'])
-                && !roles.iter().any(|r| between.contains(*r))
-                && !has_dimension(between),
+            named && between.contains([';', '；']) && !roles.iter().any(|r| between.contains(*r)),
             "Ambiguous demand intervals. Select one role and person-day scope per source line"
         );
     }
@@ -304,7 +304,7 @@ pub(super) fn interval_role<'a>(
 }
 fn has_dimension(value: &str) -> bool {
     static UNIT: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
-        regex::Regex::new(r"(?i)人[日天時月週]|小時|工時|\b(?:PD|person[- ]?days?|hours?|days?|weeks?|months?|FTE)\b|%").unwrap()
+        regex::Regex::new(r"(?i)人[日天時月週]|小時|工時|(?-u:\b)(?:PD|person[- ]?days?|hours?|days?|weeks?|months?|FTE)(?-u:\b)|%").unwrap()
     });
     UNIT.is_match(value)
 }
@@ -316,6 +316,9 @@ mod tests {
     fn only_one_dimension_can_govern_a_range_list() -> Result<()> {
         let roles = json!([{"role":"開發"},{"role":"測試"}]);
         for line in [
+            "開發人日 2–3、4–5；更正：上述區間是測試人日",
+            "開發人日 2–3、4–5。改用測試 PD",
+            "開發人日 2–3、4–5. Units: hours",
             "開發人日 2–3，測試人日 4–5",
             "開發人日 2–3、測試 4–5",
             "開發人日：工作 2–3；其他人時 4–5",
@@ -330,6 +333,7 @@ mod tests {
         }
         for line in [
             "開發人日 2–3、4–5",
+            "開發人日 2–3、4–5；僅供初估",
             "開發人日：課程 2–3；補位 4–5。測試未估。",
         ] {
             assert_eq!(
