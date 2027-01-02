@@ -26,7 +26,7 @@ pub(super) struct State {
     request_standard: String,
     pub(super) instructions: Vec<String>,
     pub(super) plan: Vec<Value>,
-    declared_outputs: std::collections::BTreeSet<String>,
+    window: handoff::Window,
     pins: BTreeMap<String, discovery::Pin>,
     references: crate::claims::Handles,
     answers: BTreeMap<String, Value>,
@@ -49,7 +49,7 @@ impl State {
         );
         let text = format!(
             "\nUser instructions in order (later steering takes precedence) and advisory checklist\n{}\n",
-            json!({"instructions":self.instructions,"steps":steps})
+            json!({"instructions":self.instructions,"steps":steps,"plan_updated_this_turn":self.window.planned})
         );
         ensure!(text.len() < 180000, "Instruction snapshot too large");
         Ok(text)

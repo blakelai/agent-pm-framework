@@ -180,22 +180,14 @@ async fn ordinary_chat_contract_survives_reopen() {
         }
         let session: Session = store.load(&id).unwrap();
         let handoff = session.handoff(&w).unwrap();
-        assert_eq!(handoff["check"], "gaps");
-        assert_eq!(
-            handoff["missing_outputs"],
-            json!(["04_Requirements/PRD-GROUND.md", "05_Backlog/PBI-A.md"])
-        );
-        assert_eq!(handoff["omitted_unverified"], handoff["missing_outputs"]);
+        assert_eq!(handoff["check"], "no_document_receipts");
+        assert!(handoff["missing_outputs"].is_null());
+        assert_eq!(handoff["output_inventory"], "not_enumerated");
+        assert!(instructions(&requests[2]).contains("05_Backlog/PBI-A.md"));
         for idx in [4, 5] {
             let wire = instructions(&requests[idx]);
-            for marker in [
-                "analysis only",
-                "omitted_unverified",
-                "04_Requirements/PRD-GROUND.md",
-                "05_Backlog/PBI-A.md",
-            ] {
-                assert!(wire.contains(marker), "{marker}");
-            }
+            assert!(wire.contains("analysis only"));
+            assert!(!wire.contains("05_Backlog/PBI-A.md"));
         }
         assert!(instructions(&requests[5]).contains("I withdraw the PBI request. Keep the PRD."));
         assert_eq!(handoff["user_instruction_count"], 4);
@@ -2309,6 +2301,12 @@ async fn later_impact_does_not_rewrite_a_parent_or_require_a_new_hold() {
                 );
                 assert_eq!(packet.impact_only.len(), usize::from(mode != "withdrawn"));
                 assert!(packet.plan_holds.is_empty());
+                if mode == "resume" {
+                    let h = session.handoff(&w).unwrap();
+                    assert_eq!(h["new_save_count"], 1);
+                    assert_eq!(h["open_or_unverified"], 0);
+                    assert_eq!(h["documents"][brd]["relation"], "input");
+                }
                 assert!(!w.read(prd).unwrap().contains("QUESTION-"));
                 // Chat -> fresh native submission with no conversational task.
                 let submit = |out: std::process::Output| {
@@ -2385,6 +2383,7 @@ async fn later_impact_does_not_rewrite_a_parent_or_require_a_new_hold() {
                 .await
                 .unwrap();
             let question = load(&id).clarification_round[0].clone();
+            assert_eq!(load(&id).handoff(&w).unwrap()["pending_operation"], true);
             if mode != "unanswered" {
                 q.lock().unwrap().push_back(done());
                 respond(&w, &id, json!({"action":"defer","question":question}))
@@ -2397,6 +2396,43 @@ async fn later_impact_does_not_rewrite_a_parent_or_require_a_new_hold() {
                         .apply(&w, &workspace::WorkspaceLock::acquire(&w).unwrap())
                         .unwrap();
                 }
+            }
+            if mode == "resume" {
+                let summary = || load(&id).handoff(&w).unwrap();
+                assert_eq!(summary()["questions"]["deferred"], 1);
+                atomic_write(&w.path(src).unwrap(), b"Changed input").unwrap();
+                q.lock().unwrap().push_back(done());
+                assert!(
+                    json_chat(&w)
+                        .args(["--session", &id, "Explain another project"])
+                        .output()
+                        .await
+                        .unwrap()
+                        .status
+                        .success()
+                );
+                let separate = summary();
+                assert_eq!(separate["prior_questions"]["deferred"], 1);
+                assert_eq!(separate["open_or_unverified"], 0);
+                assert_eq!(
+                    separate["documents"][brd]["proof"]["state"],
+                    "review_required"
+                );
+                assert_eq!(separate["documents_to_check"], 0);
+                assert_eq!(separate["check"], "no_document_receipts");
+                q.lock().unwrap().extend([reply("update_plan",json!({"steps":[{"id":"b","description":"Revise BRD","outputs":[brd],"status":"completed"}]})), done()]);
+                assert!(
+                    json_chat(&w)
+                        .args(["--session", &id, "Amend the previous BRD"])
+                        .output()
+                        .await
+                        .unwrap()
+                        .status
+                        .success()
+                );
+                assert_eq!(summary()["documents_to_check"], 1);
+                assert_eq!(summary()["missing_outputs"], json!([brd]));
+                atomic_write(&w.path(src).unwrap(), fact.as_bytes()).unwrap();
             }
             if mode != "resume" {
                 q.lock().unwrap().extend([
@@ -5445,7 +5481,7 @@ async fn native_document_submission_uses_review_and_receipt() {
             json!({"target":path,"base_ref":inspected["source_ref"],"content":old["content"]});
         q.lock()
             .unwrap()
-            .extend([reply("write_draft", args), done()]);
+            .extend([reply("write_draft", args.clone()), done()]);
         json_chat(&w)
             .args(["--session", &fresh, "Keep the same text and sources"])
             .output()
@@ -5455,6 +5491,67 @@ async fn native_document_submission_uses_review_and_receipt() {
         assert_eq!(unchanged["status"], "unchanged", "{unchanged}");
         assert_eq!(unchanged["review"], "supported", "{unchanged}");
         assert_eq!(unchanged["claim_proof"], save["claim_proof"]);
+        let observe = || store.load::<Session>(&fresh).unwrap().handoff(&w).unwrap();
+        let seen = observe();
+        assert_eq!(seen["documents"][path]["effect"], "verified_existing");
+        assert_eq!(seen["documents"][path]["sha256"], save["sha256"]);
+        assert_eq!(seen["new_save_count"], 0);
+        assert_eq!(seen["acceptance"], "not_assessed");
+        let plan = || {
+            reply(
+                "update_plan",
+                json!({"steps":[{"id":"a","status":"completed","description":"Amend the risk","outputs":[path]}]}),
+            )
+        };
+        q.lock().unwrap().extend([plan(), done()]);
+        assert!(
+            json_chat(&w)
+                .args(["--session", &fresh, "Amend this Risk."])
+                .output()
+                .await
+                .unwrap()
+                .status
+                .success()
+        );
+        let previous = observe();
+        assert_eq!(previous["missing_outputs"], json!([path]));
+        assert_eq!(previous["documents"][path]["effect"], "prior");
+        q.lock().unwrap().extend([
+            plan(),
+            reply(
+                "write_draft",
+                json!({"target":path,"base_ref":inspected["source_ref"],"content":args["content"]}),
+            ),
+            done(),
+        ]);
+        assert!(
+            json_chat(&w)
+                .args(["--session", &fresh, "Make the amendment now."])
+                .output()
+                .await
+                .unwrap()
+                .status
+                .success()
+        );
+        let unchanged_plan = observe();
+        assert_eq!(unchanged_plan["missing_outputs"], json!([path]));
+        assert_eq!(
+            unchanged_plan["documents"][path]["effect"],
+            "verified_existing"
+        );
+        assert_eq!(unchanged_plan["new_save_count"], 0);
+        q.lock().unwrap().extend([done()]);
+        assert!(
+            json_chat(&w)
+                .args(["--session", &fresh, "Explain an unrelated concept."])
+                .output()
+                .await
+                .unwrap()
+                .status
+                .success()
+        );
+        assert_eq!(observe()["check"], "no_document_receipts");
+
         assert_eq!(unchanged["readiness"], same["readiness"]);
         assert!(
             store
@@ -5520,7 +5617,7 @@ async fn native_document_submission_uses_review_and_receipt() {
         let stale = output(inspect().await.unwrap());
         assert_eq!(stale["claim_store"]["state"], "review_required");
         assert!(!stale.to_string().contains("evidence_ref"));
-        assert_eq!(requests.lock().unwrap().len(), 5);
+        assert_eq!(requests.lock().unwrap().len(), 11);
         let mut last = save;
         for (mode, version) in [
             ("identical", 1),
@@ -5582,6 +5679,8 @@ async fn native_document_submission_uses_review_and_receipt() {
                     .unwrap(),
             );
             assert_eq!(last["document"]["version"], version, "{mode} {last}");
+            assert_eq!(check()["documents"][path]["version"], version);
+            assert_eq!(check()["documents"][path]["effect"], "saved");
             assert_eq!(
                 output(inspect().await.unwrap())["claim_store"]["state"],
                 "current"

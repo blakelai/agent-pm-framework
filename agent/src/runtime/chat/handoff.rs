@@ -11,19 +11,32 @@ fn outputs(steps: &[Value]) -> BTreeSet<&str> {
         .collect()
 }
 
+// The boundary identifies operations after a user input. It says nothing
+// about whether that input starts a different task. Steering, clarification,
+// confirmation and context compaction keep the same observation window.
+#[derive(Default, Debug, Clone, Serialize, Deserialize)]
+pub(super) struct Window {
+    start: usize,
+    previous: BTreeSet<String>,
+    pub(super) planned: bool,
+}
+
 impl State {
-    /// Names persist across plan rewrites. No checklist operation can
-    /// authorize dropping scope or mark a document as saved.
+    pub(in crate::runtime) fn begin_observation(&mut self, start: usize, questions: &[Question]) {
+        self.window = Window {
+            start,
+            previous: questions.iter().map(|q| q.path.clone()).collect(),
+            planned: false,
+        };
+    }
     pub(in crate::runtime) fn replace_plan(&mut self, steps: &[Value]) -> Result<()> {
         self.render(steps)?;
-        let mut declared = self.declared_outputs.clone();
-        declared.extend(outputs(steps).into_iter().map(str::to_owned));
         ensure!(
-            declared.len() <= 512 && serde_json::to_vec(&declared)?.len() <= 65536,
-            "Keep distinct session output paths within 512 entries and 64 KiB. Reorganize steps without adding new paths."
+            outputs(steps).len() <= 512,
+            "Keep the current plan within 512 output paths."
         );
-        self.declared_outputs = declared;
         self.plan = steps.to_vec();
+        self.window.planned = true;
         Ok(())
     }
 }
@@ -31,31 +44,48 @@ impl State {
 impl Session {
     fn outcomes(&self, w: &Workspace) -> Result<BTreeMap<String, Value>> {
         let mut rows = BTreeMap::<String, Value>::new();
-        let ids = self
+        let chat = self.chat.as_ref().context("Missing chat")?;
+        let executions = self
             .tool_executions
-            .values()
-            .flat_map(|calls| calls.values().map(String::as_str))
-            .collect::<Vec<_>>();
+            .iter()
+            .flat_map(|(&at, calls)| calls.values().map(move |id| (id.as_str(), at)))
+            .collect::<BTreeMap<_, _>>();
+        let ids = executions.keys().copied().collect::<Vec<_>>();
         if ids.is_empty() {
             return Ok(rows);
         }
         let store = Store::read_only(&w.path(".pm-agent/runtime.sqlite3")?)?;
         for call in store.draft_calls(&self.id, &ids)? {
-            if let Some(save) = draft_history::DraftSave::completed(&call)? {
-                let result = &save.result;
-                let path = tools::string(&result["document"], "path")?;
-                rows.insert(path.into(),json!({"id":result["document"]["id"],"version":result["document"]["version"],"sha256":tools::string(result,"sha256")?,"readiness_at_save":result["readiness"],"latest_submission":"saved"}));
+            let active = executions[call.call_id.as_str()] >= chat.window.start;
+            let result: Value = serde_json::from_str(call.result.as_deref().unwrap_or("null"))?;
+            let saved = matches!(result["status"].as_str(), Some("saved" | "draft_saved"));
+            if saved || result["status"] == "unchanged" {
+                let doc = &result["document"];
+                let path = tools::string(doc, "path")?;
+                let sha = tools::string(if saved { &result } else { doc }, "sha256")?;
+                let row = rows.entry(path.into()).or_insert_with(|| json!({}));
+                if saved {
+                    row["last_save"] = json!({"sha256":sha,"version":doc["version"],"readiness":result["readiness"],"this_turn":active});
+                }
+                row["id"] = doc["id"].clone();
+                row["version"] = doc["version"].clone();
+                row["sha256"] = json!(sha);
+                row["readiness"] = result["readiness"].clone();
+                row["latest_submission"] = json!(if saved { "saved" } else { "unchanged" });
+                row["this_turn"] = json!(active);
+                row["review_at_submission"] = json!(
+                    saved || (result["review"] == "supported" && result["claim_proof"].is_object())
+                );
                 continue;
             }
             let args: Value = serde_json::from_str(&call.arguments)?;
-            let result: Value = serde_json::from_str(call.result.as_deref().unwrap_or("null"))?;
             let Some(target) = args["target"].as_str().or(args["path"].as_str()) else {
                 continue;
             };
             // An ID revision identifies its physical predecessor through
             // the operation's own base pin. Do not look up a historic ID
             // in today's catalog or attribute a mismatched base to it.
-            let Some(chat) = &self.chat else { continue };
+
             let path = if let Some(pin) = chat.pins.get(target) {
                 &pin.path
             } else if target.contains('/') || target.ends_with(".md") {
@@ -70,22 +100,36 @@ impl Session {
                 }
                 &base.path
             };
-            if let Some(row) = rows.get_mut(path) {
-                row["latest_submission"] = json!(if result["status"] == "unchanged" {
-                    "unchanged"
-                } else {
-                    "not_applied"
-                });
+            if active || rows.contains_key(path) {
+                let row = rows.entry(path.into()).or_insert_with(|| json!({}));
+                row["latest_submission"] = json!("not_applied");
+                row["this_turn"] = json!(active);
             }
         }
         for (path, row) in &mut rows {
-            row["proof"] = crate::claims::handoff(w, path, tools::string(row, "sha256")?);
+            row["proof"] = match row["sha256"].as_str() {
+                Some(sha) => crate::claims::handoff(w, path, sha),
+                None => json!({"state":"no_receipt"}),
+            };
+            row["effect"] = json!(if row["this_turn"] != true {
+                "prior"
+            } else if row["latest_submission"] == "not_applied" {
+                "not_applied"
+            } else if row["proof"]["state"] != "current" || row["review_at_submission"] != true {
+                "unverified"
+            } else if row["last_save"]["this_turn"] == true
+                && row["last_save"]["sha256"] == row["sha256"]
+            {
+                "saved"
+            } else {
+                "verified_existing"
+            });
         }
         Ok(rows)
     }
 
     /// No user text, captures, model replies or proposed changes enter this
-    /// receipt. A missing path means no matching save in this session.
+    /// receipt. Verification alone never establishes a new revision.
     pub fn handoff(&self, w: &Workspace) -> Option<Value> {
         let chat = self.chat.as_ref()?;
         self.handoff_from(w, &chat.decision_rows(self, w).ok()?)
@@ -100,36 +144,79 @@ impl Session {
             .collect::<Vec<_>>();
         let history = self.outcomes(w);
         let unavailable = history.is_err();
-        let docs = history.unwrap_or_default();
-        let current = outputs(&chat.plan);
-        let expected = &chat.declared_outputs;
+        let mut docs = history.unwrap_or_default();
+        let expected = if chat.window.planned {
+            outputs(&chat.plan)
+        } else {
+            BTreeSet::new()
+        };
         let unknown = unavailable || expected.is_empty();
         let missing = expected
             .iter()
-            .filter(|p| !docs.contains_key(*p))
-            .collect::<Vec<_>>();
-        let omitted = missing
-            .iter()
             .copied()
-            .filter(|p| !current.contains(p.as_str()))
+            .filter(|p| docs.get(*p).is_none_or(|r| r["effect"] != "saved"))
             .collect::<Vec<_>>();
         let unfinished = chat
             .plan
             .iter()
-            .filter(|s| s["status"] != "completed")
+            .filter(|s| chat.window.planned && s["status"] != "completed")
             .count();
+        let mut related = expected
+            .iter()
+            .copied()
+            .map(str::to_owned)
+            .collect::<BTreeSet<_>>();
+        related.extend(
+            docs.iter()
+                .filter(|(_, r)| r["this_turn"] == true)
+                .map(|(p, _)| p.clone()),
+        );
+        // Follow recorded inputs, never an affected-file suggestion or prose.
+        let mut dependencies = BTreeSet::new();
+        for path in &related {
+            if docs.contains_key(path)
+                && let Ok(d) = crate::records::read(w, path)
+            {
+                dependencies
+                    .extend(crate::traceability::recorded_paths(&d.metadata).map(str::to_owned));
+            }
+        }
+        for (path, row) in &mut docs {
+            row["relation"] = json!(if related.contains(path) {
+                "target"
+            } else if dependencies.contains(path) {
+                "input"
+            } else {
+                "history"
+            });
+        }
+        let relevant = |p: &str| related.contains(p) || dependencies.contains(p);
+        let active = docs.keys().filter(|p| relevant(p)).count();
+        let saves = docs.values().filter(|r| r["effect"] == "saved").count();
         let review = docs
-            .values()
-            .filter(|d| {
-                d["latest_submission"] == "not_applied"
-                    || d["proof"]["state"] != "current"
-                    || d["readiness_at_save"] != "ready"
-                    || d["proof"]["unknown_count"] != 0
+            .iter()
+            .filter(|(p, d)| {
+                relevant(p)
+                    && (d["latest_submission"] == "not_applied"
+                        || d["review_at_submission"] != true
+                        || d["proof"]["state"] != "current"
+                        || d["readiness"] != "ready"
+                        || d["proof"]["unknown_count"] != 0)
             })
             .count();
         let mut states = BTreeMap::<String, usize>::new();
+        let mut historical = BTreeMap::<String, usize>::new();
         for row in decisions {
-            *states
+            let path = row["path"].as_str().unwrap_or_default();
+            let prior = chat.window.previous.contains(path)
+                && !dependencies.contains(path)
+                && !row["adoption"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .any(|a| a["path"].as_str().is_some_and(relevant));
+            let target = if prior { &mut historical } else { &mut states };
+            *target
                 .entry(row["state"].as_str().unwrap_or("unavailable").into())
                 .or_default() += 1;
         }
@@ -143,18 +230,18 @@ impl Session {
             "unavailable"
         } else if open + review + unfinished + missing.len() > 0 || pending {
             "gaps"
-        } else if docs.is_empty() {
+        } else if active == 0 {
             "no_document_receipts"
         } else {
             "receipts_only"
         };
         let mut rows = docs.iter().collect::<Vec<_>>();
-        rows.sort_by_key(|(p, _)| !expected.contains(p.as_str()));
+        rows.sort_by_key(|(p, _)| (!related.contains(p.as_str()), !relevant(p)));
         let shown = rows.into_iter().take(32).collect::<BTreeMap<_, _>>();
         Some(
             json!({"user_instruction_count":chat.instructions.len(),"check":state,"acceptance":"not_assessed","pending_operation":pending,"unfinished_steps":unfinished,
         "output_inventory":if expected.is_empty() {"not_enumerated"} else {"declared_paths"},
-        "omitted_unverified":if unknown {Value::Null}else{json!(omitted.into_iter().take(32).collect::<Vec<_>>())},
+        "prior_questions":historical,"new_save_count":saves,"related_document_count":active,
         "missing_output_count":if unknown {Value::Null}else{json!(missing.len())},
         "missing_outputs":if unknown {Value::Null}else{json!(missing.into_iter().take(32).collect::<Vec<_>>())},
         "documents_to_check":review,"document_count":docs.len(),"documents":shown,"decision_adoption":adoption,"questions":states,"open_or_unverified":open}),
@@ -164,9 +251,9 @@ impl Session {
     pub fn handoff_summary(&self, w: &Workspace) -> Option<String> {
         let v = self.handoff(w)?;
         Some(format!(
-            "Handoff · {} · {} saved documents · {} to check · {} open or unverified questions · {} unfinished steps · acceptance not assessed",
+            "Handoff · {} · {} current saves · {} to check · {} open or unverified questions · {} unfinished steps · acceptance not assessed",
             v["check"].as_str()?,
-            v["document_count"],
+            v["new_save_count"],
             v["documents_to_check"],
             v["open_or_unverified"],
             v["unfinished_steps"]

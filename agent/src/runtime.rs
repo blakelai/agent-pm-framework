@@ -718,7 +718,10 @@ impl Session {
                 .range(..index)
                 .filter_map(|(&i, _)| self.rewind_prompt(i).map(str::to_owned))
                 .collect();
-            for entry in &branch.history {
+            for (at, entry) in branch.history.iter().enumerate() {
+                if self.rewind_contexts.contains_key(&at) {
+                    chat.begin_observation(at, &branch.questions);
+                }
                 if let Some(text) = entry
                     .get("output")
                     .or_else(|| (entry["role"] == "tool").then(|| &entry["content"]))
@@ -1573,6 +1576,7 @@ impl Runtime {
         if let Some(chat) = &mut s.chat {
             chat.denied.clear();
             s.preview_drafts = crate::draft_lifecycle::preview_requested(input);
+            chat.begin_observation(s.history.len(), &s.questions);
             chat.instructions.push(input.into());
         } else {
             s.begin_chat_task(input, &self.workspace)?;
