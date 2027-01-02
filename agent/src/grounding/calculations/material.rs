@@ -16,7 +16,12 @@ static ORDER: LazyLock<Regex> =
 // explicit field, never timing or other quantities in surrounding prose.
 fn check_units(block: &[&str], first: usize) -> Result<()> {
     static DECLARATION: LazyLock<Regex> = LazyLock::new(|| {
-        Regex::new(r"(?i)(?:單位|单位|\bunits?)\s*[*_]*\s*[:：]\s*[*_]*\s*").unwrap()
+        // Match the complete field label after a field boundary or Markdown
+        // prefix. A suffix of another label (e.g. 負責單位) is not a unit.
+        Regex::new(concat!(
+            r"(?i)(?:^\s*(?:>\s*)*(?:(?:[-+*]|\d+[.)]|#{1,6})\s+)?|[,，;；。.:：、(（|]\s*|O\s*/\s*M\s*/\s*P\s+)",
+            r"[*_]*(?:單位|单位|units?)\s*[*_]*\s*[:：]\s*[*_]*\s*"
+        )).unwrap()
     });
     static PD: LazyLock<Regex> = LazyLock::new(|| {
         Regex::new(r"(?i)^(?:人日|person[- ]days?|PD)(?:$|[\s,，;；.。:：、）)*_])").unwrap()
@@ -166,6 +171,10 @@ fn explicit_units_govern_the_entire_declared_block() {
         "單位：人日",
         "Units: PD",
         "僅供討論",
+        "負責單位：教務處",
+        "- **主辦單位**：教務處",
+        "业务单位：教务处",
+        "Business unit: Finance",
         "開發後 8 小時開始驗證",
     ] {
         assert!(select_with(neutral).is_ok(), "{neutral}");
@@ -177,8 +186,13 @@ fn explicit_units_govern_the_entire_declared_block() {
         "单位：万人日",
         "單位：人日；單位：小時",
         "**單位：**小時",
+        "- **單位**：人月",
+        "> __Units__: weeks",
+        "負責單位：教務處；單位：小時",
+        "1. 單位：小時",
     ] {
         assert!(select_with(conflict).is_err(), "{conflict}");
     }
+    assert!(select("O/M/P 單位：人日\n- Verify (QA): 1 / 2 / 3", 2).is_ok());
     assert!(select("Unit: PD, O/M/P\n- Verify (QA): 1 / 2 / 3\nUnits: weeks", 2).is_err());
 }
