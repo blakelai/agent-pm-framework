@@ -12,33 +12,51 @@ static ROW: LazyLock<Regex> = LazyLock::new(|| {
 });
 static ORDER: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"(?-u:\b)[OMP]\s*/\s*[OMP]\s*/\s*[OMP](?-u:\b)").unwrap());
-// A declaration constrains the entire selected block. Interpret only the
-// explicit field, never timing or other quantities in surrounding prose.
+
+// Field boundaries are lexical. Keep compound labels (負責單位, Business
+// unit) intact. A single space can join English words inside a label,
+// but a consumed value can never become part of the next label.
+fn standalone(prefix: &str, label: &str) -> bool {
+    let prefix = prefix.trim_end_matches(['*', '_']);
+    if prefix.ends_with(char::is_alphanumeric) {
+        return false;
+    }
+    let Some(word) = prefix.strip_suffix(' ') else {
+        return true;
+    };
+    !label.is_ascii()
+        || !word.ends_with(|c: char| c.is_ascii_alphabetic())
+        || ORDER.find_iter(word).any(|order| order.end() == word.len())
+}
+
+// Inspect every explicit field in the pinned block, leaving ordinary prose
+// to semantic review. Match labels separately from values so delimiters
+// are never consumed by the preceding field.
 fn check_units(block: &[&str], first: usize) -> Result<()> {
-    static DECLARATION: LazyLock<Regex> = LazyLock::new(|| {
-        // Match the complete field label after a field boundary or Markdown
-        // prefix. A suffix of another label (e.g. 負責單位) is not a unit.
-        Regex::new(concat!(
-            r"(?i)(?:^\s*(?:>\s*)*(?:(?:[-+*]|\d+[.)]|#{1,6})\s+)?|[,，;；。.:：、(（|]\s*|O\s*/\s*M\s*/\s*P\s+)",
-            r"[*_]*(?:單位|单位|units?)\s*[*_]*\s*[:：]\s*[*_]*\s*"
-        )).unwrap()
-    });
+    static LABEL: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"(?i)(單位|单位|units?)\s*[*_]*\s*[:：]\s*[*_]*\s*").unwrap());
     static PD: LazyLock<Regex> = LazyLock::new(|| {
-        Regex::new(r"(?i)^(?:人日|person[- ]days?|PD)(?:$|[\s,，;；.。:：、）)*_])").unwrap()
+        Regex::new(r"(?i)^(人日|person[- ]days?|PD)(?:$|[\s,，;；.。:：、）)*_|])").unwrap()
     });
     for (offset, line) in block.iter().enumerate() {
-        let mut fields = DECLARATION.find_iter(line).peekable();
+        let mut consumed = 0;
+        for field in LABEL.captures_iter(line) {
+            let span = field.get(0).unwrap();
+            if !standalone(&line[consumed..span.start()], &field[1]) {
+                continue;
+            }
+            let Some(value) = PD.captures(&line[span.end()..]) else {
+                anyhow::bail!(
+                    "Conflicting or unknown estimate unit on line {}. Select a block with consistent person-day declarations",
+                    first + offset
+                );
+            };
+            consumed = span.end() + value[1].len();
+        }
         if offset == 0 {
             ensure!(
-                fields.peek().is_some() && operands::person_days(line)?.len() == 1,
+                consumed > 0 && !operands::person_days(line)?.is_empty(),
                 "Declare the O/M/P unit in person-days on line {first}"
-            );
-        }
-        for field in fields {
-            ensure!(
-                PD.is_match(&line[field.end()..]),
-                "Conflicting or unknown estimate unit on line {}. Select a block with consistent person-day declarations",
-                first + offset
             );
         }
     }
@@ -195,4 +213,51 @@ fn explicit_units_govern_the_entire_declared_block() {
     }
     assert!(select("O/M/P 單位：人日\n- Verify (QA): 1 / 2 / 3", 2).is_ok());
     assert!(select("Unit: PD, O/M/P\n- Verify (QA): 1 / 2 / 3\nUnits: weeks", 2).is_err());
+}
+
+#[test]
+fn field_boundaries_apply_to_every_estimate_declaration() {
+    let valid = |condition: &str| {
+        let text = format!(
+            "單位：人日，以下 O/M/P 是估算\n{condition}\n- 驗證列印（測試）：0.5 / 1 / 1.5。"
+        );
+        select(&text, 3).is_ok()
+    };
+    assert!(select("O/M/P Units: PD\n- Verify (QA): 1 / 2 / 3", 2).is_ok());
+    assert!(select("Unit: PD\tUnit: PD, O/M/P\n- Verify (QA): 1 / 2 / 3", 2).is_ok());
+    assert!(!valid("Unit: hours  Unit: PD"));
+    assert!(!valid("單位：人日\t單位：小時  單位：人日"));
+    for separator in [
+        "\t", "  ", " ", "　", "\u{a0}", "；", "; ", ",", "，", "。", " | ",
+    ] {
+        for prefix in ["單位：人日", "Units: PD", "Units: person-days"] {
+            for label in [
+                "單位：",
+                "**单位**:",
+                "__Units__: ",
+                "Unit: ",
+                "- **單位：**",
+                "> 單位 : ",
+            ] {
+                for (unit, accepted) in [
+                    ("小時", false),
+                    ("人月", false),
+                    ("weeks", false),
+                    ("PD", true),
+                ] {
+                    let line = format!("{prefix}{separator}{label}{unit}");
+                    assert_eq!(valid(&line), accepted, "{line:?}");
+                }
+            }
+            for other in [
+                "負責單位：教務處",
+                "**主辦單位**：教務處",
+                "Business unit: Finance",
+                "8 小時後驗證",
+            ] {
+                let line = format!("{prefix}{separator}{other}");
+                assert!(valid(&line), "{line:?}");
+            }
+        }
+    }
 }
