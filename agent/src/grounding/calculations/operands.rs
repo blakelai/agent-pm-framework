@@ -213,7 +213,7 @@ fn direct(
                 let Some(role) = settings
                     .get_or_init(|| scenario(w))
                     .as_ref()
-                    .and_then(|rs| interval_role(rs, line, &spans).ok().flatten())
+                    .and_then(|rs| interval_role(rs, line, &spans).ok().and_then(Demand::offer))
                 else {
                     continue;
                 };
@@ -239,79 +239,199 @@ fn scenario(w: &Workspace) -> Option<Value> {
     .ok()
 }
 
-/// A typed label governs a single list of ranges. A colon can introduce
-/// named work items. A competing dimension or role ends that authority.
-/// Unlabelled originals still need explicit role selection and review.
-pub(super) fn interval_role<'a>(
-    rows: &'a Value,
-    line: &str,
-    spans: &[[usize; 2]],
-) -> Result<Option<&'a str>> {
-    let Some([first, _]) = spans.first() else {
-        return Ok(None);
-    };
+/// Role constraints survive even when a line cannot be offered automatically.
+/// Only a complete labelled list can issue a handle. An explicit request can
+/// supply a missing role but cannot override a conflicting role or dimension.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) enum Demand<'a> {
+    Labelled(&'a str),
+    ExplicitOnly(Option<&'a str>),
+}
+impl<'a> Demand<'a> {
+    fn offer(self) -> Option<&'a str> {
+        match self {
+            Self::Labelled(role) => Some(role),
+            Self::ExplicitOnly(_) => None,
+        }
+    }
+
+    pub(super) fn check(self, selected: &str) -> Result<()> {
+        match self {
+            Self::Labelled(role) | Self::ExplicitOnly(Some(role)) => ensure!(
+                role == selected,
+                "Demand role {role} differs from selected capacity role {selected}"
+            ),
+            Self::ExplicitOnly(None) => (),
+        }
+        Ok(())
+    }
+}
+
+/// Identify dimensions independently of their position relative to a number.
+/// Never interpret a recognised incompatible unit as an omitted one.
+fn person_days(line: &str) -> Result<Vec<std::ops::Range<usize>>> {
+    static UNIT: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(concat!(
+            r"(?i)(?P<pd>人[日天]|(?:pd|person[- ]?days?))",
+            r"|人[時月週周年分]|小時|小时|工時|工时|萬人日|万人日|%|％",
+            r"|(?:kpd|(?:person[- ]?)?(?:hrs?|hours?|days?|weeks?|months?|years?|minutes?)|fte)"
+        ))
+        .unwrap()
+    });
+    let mut units = Vec::new();
+    for matched in UNIT.captures_iter(line) {
+        let span = matched.get(0).unwrap().range();
+        if token(line, span.start, span.end) {
+            ensure!(
+                matched.name("pd").is_some(),
+                "Incompatible unit {:?}. Select unscaled person-day inputs",
+                &line[span.clone()]
+            );
+            units.push(span);
+        }
+    }
+    Ok(units)
+}
+
+fn token(text: &str, at: usize, end: usize) -> bool {
+    let latin = |c: char| c.is_ascii_alphabetic();
+    !(text[at..end].starts_with(latin) && text[..at].ends_with(latin)
+        || text[at..end].ends_with(latin) && text[end..].starts_with(latin))
+}
+
+/// Match configured names, longest first at a shared position. Latin role
+/// names must be tokens, so a short role cannot match inside ordinary prose.
+fn role_labels<'a>(rows: &'a Value, text: &str) -> Result<Vec<(usize, &'a str)>> {
     let roles = rows
         .as_array()
         .context("Missing capacity inputs")?
         .iter()
         .filter_map(|r| r["role"].as_str())
+        .filter(|r| !r.is_empty())
         .collect::<BTreeSet<_>>();
-    let prefix = &line[..*first];
-    let mut labels = roles.iter().copied().flat_map(|role| {
-        prefix.match_indices(role).filter_map(move |(i, _)| {
-            let rest = prefix[i + role.len()..].trim_start();
-            ["人日", "PD", "person-days"].into_iter().find_map(|unit| {
-                rest.strip_prefix(unit)
-                    .filter(|s| !s.starts_with(|c: char| c.is_ascii_alphabetic()))
-                    .map(|suffix| (role, i, suffix))
-            })
-        })
+    let mut found = Vec::new();
+    let lower = text.to_ascii_lowercase();
+    for role in roles {
+        for (at, _) in lower.match_indices(&role.to_ascii_lowercase()) {
+            let end = at + role.len();
+            if !token(text, at, end) {
+                continue;
+            }
+            found.push((at, role));
+        }
+    }
+    found.sort_by_key(|(at, r)| (*at, std::cmp::Reverse(r.len())));
+    let mut end = 0;
+    found.retain(|(at, r)| {
+        if *at < end {
+            return false;
+        }
+        end = *at + r.len();
+        true
     });
-    let Some((role, start, suffix)) = labels.next() else {
-        return Ok(None);
+    Ok(found)
+}
+
+pub(super) fn interval_role<'a>(
+    rows: &'a Value,
+    line: &str,
+    spans: &[[usize; 2]],
+) -> Result<Demand<'a>> {
+    let first = spans.first().context("Missing demand intervals")?[0];
+    let end = spans.last().unwrap()[1];
+    let units = person_days(line)?;
+    // Include every range and every unit, even a later correction. Separate
+    // sentences without measures (e.g. other unestimated work) are context.
+    let last = units.last().map_or(end, |u| end.max(u.end));
+    let boundary = last
+        + line[last..]
+            .find(['。', '.', '!', '！', '?', '？'])
+            .unwrap_or(line.len() - last);
+    let labels = role_labels(rows, &line[..boundary])?;
+    let role = labels.first().map(|(_, r)| *r);
+    ensure!(
+        labels.iter().all(|(_, r)| Some(*r) == role),
+        "Multiple demand dimensions: conflicting roles. Select one role per demand line"
+    );
+    let Some(&(at, role)) = labels.first() else {
+        return Ok(Demand::ExplicitOnly(None));
+    };
+    let Some(unit) = units.first().filter(|unit| {
+        unit.end <= first
+            && unit.start >= at + role.len()
+            && line[at + role.len()..unit.start].trim().is_empty()
+    }) else {
+        return Ok(Demand::ExplicitOnly(Some(role)));
     };
     ensure!(
-        labels.next().is_none() && !roles.iter().any(|r| *r != role && prefix.contains(*r)),
-        "Ambiguous demand role"
-    );
-    // A source citation authorizes the whole physical line. A sentence
-    // boundary cannot discard a second dimension or a corrected label.
-    let label_end = prefix.len() - suffix.len();
-    ensure!(
-        !has_dimension(&line[..start]) && !has_dimension(&line[label_end..]),
+        units.len() == 1,
         "Multiple demand dimensions on one source line. Select an unambiguous role and unit"
     );
+    let suffix = &line[unit.end..first];
     let named = suffix.contains([':', '：']);
     ensure!(suffix.trim().is_empty() || named, "Ambiguous demand label");
     let separator = |c: char| c.is_whitespace() || matches!(c, ',' | '，' | '、' | ';' | '；');
     for window in spans.windows(2) {
         let between = &line[window[0][1]..window[1][0]];
-        ensure!(between.contains(separator), "Separate demand intervals");
-        if between.trim_matches(separator).is_empty() {
-            continue;
-        }
         ensure!(
-            named && between.contains([';', '；']) && !roles.iter().any(|r| between.contains(*r)),
+            between.contains(separator)
+                && (between.trim_matches(separator).is_empty()
+                    || named && between.contains([';', '；'])),
             "Ambiguous demand intervals. Select one role and person-day scope per source line"
         );
     }
-    let tail = &line[spans.last().unwrap()[1]..];
+    let tail = line[end..].trim_start();
     ensure!(
-        tail.trim_start().is_empty() || tail.trim_start().starts_with(['。', '.', ';', '；']),
+        tail.is_empty() || tail.starts_with(['。', '.', ';', '；']),
         "Ambiguous demand units"
     );
-    Ok(Some(role))
+    Ok(Demand::Labelled(role))
 }
-fn has_dimension(value: &str) -> bool {
-    static UNIT: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
-        regex::Regex::new(r"(?i)人[日天時月週]|小時|工時|(?-u:\b)(?:PD|person[- ]?days?|hours?|days?|weeks?|months?|FTE)(?-u:\b)|%").unwrap()
-    });
-    UNIT.is_match(value)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn explicit_role_fills_only_missing_dimensions() -> Result<()> {
+        let rows = json!([{"role":"開發"},{"role":"測試"},{"role":"Dev"},{"role":"QA"}]);
+        for line in [
+            "開發 2–3、4–5 hours",
+            "測試 2–3、4–5 人日",
+            "開發 2–3、4–5；更正：上述區間是測試人日",
+            "2–3 測試",
+            "2–3 person-hours",
+            "人時 2–3",
+            "2–3 萬人日",
+            "2–3 工時",
+            "2–3 PD, 4–5 hrs",
+            "2–3、4–5。QA PD",
+            "2–3 qa",
+        ] {
+            let result = interval_role(&rows, line, &intervals(line)?.1);
+            assert!(
+                result.is_err() || result.as_ref().unwrap().offer().is_none(),
+                "{line}"
+            );
+            assert!(result.and_then(|d| d.check("開發")).is_err(), "{line}");
+        }
+        for line in [
+            "2–3、4–5",
+            "2–3 PD",
+            "開發 2–3、4–5 人日",
+            "2–3 開發",
+            "開發 2–3",
+            "12–18 PD catalog, 18–26 PD registration.",
+        ] {
+            let input = interval_role(&rows, line, &intervals(line)?.1)?;
+            assert_eq!(input.offer(), None, "{line}");
+            input.check("開發")?;
+        }
+        assert_eq!(
+            interval_role(&rows, "DEV PD 2–3", &intervals("DEV PD 2–3")?.1)?.offer(),
+            Some("Dev")
+        );
+        Ok(())
+    }
+
     #[test]
     fn only_one_dimension_can_govern_a_range_list() -> Result<()> {
         let roles = json!([{"role":"開發"},{"role":"測試"}]);
@@ -338,7 +458,7 @@ mod tests {
         ] {
             assert_eq!(
                 interval_role(&roles, line, &intervals(line)?.1)?,
-                Some("開發")
+                Demand::Labelled("開發")
             );
         }
         Ok(())

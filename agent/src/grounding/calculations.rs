@@ -404,11 +404,7 @@ fn evaluate(w: &Workspace, m: &Value, d: &Definition) -> Result<(Value, String)>
                 } else {
                     let spans = demand_spans(line, demand)
                         .with_context(|| format!("{}:{}", d.source, d.line))?;
-                    let role = operands::interval_role(&rows, line, &spans)?;
-                    ensure!(
-                        role.is_none_or(|r| r == d.role),
-                        "Demand role differs from capacity role"
-                    );
+                    operands::interval_role(&rows, line, &spans)?.check(&d.role)?;
                     proof["demand_byte_spans"] = json!(spans);
                 }
                 let b = balance(total, demand)?;
