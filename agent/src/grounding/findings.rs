@@ -10,6 +10,28 @@ const RULES: &[&str] = &[
     "applicability",
 ];
 pub(super) fn current_schema(spec: ToolSpec) -> ToolSpec {
+    let mut s = v17_schema(spec);
+    let variants = s.parameters["properties"]["units"]["items"]["properties"]["reason"]["anyOf"]
+        .as_array_mut()
+        .unwrap();
+    let anchored = variants[1..]
+        .iter()
+        .cloned()
+        .map(|mut anchored| {
+            anchored["properties"]["request_quote"] =
+                json!({"type":"string","minLength":1,"maxLength":1400});
+            anchored["required"]
+                .as_array_mut()
+                .unwrap()
+                .push(json!("request_quote"));
+            anchored
+        })
+        .collect::<Vec<_>>();
+    variants.extend(anchored);
+    s
+}
+
+pub(super) fn v17_schema(spec: ToolSpec) -> ToolSpec {
     let mut spec = v14_schema(spec);
     let obj = &mut spec.parameters["properties"]["units"]["items"]["properties"]["reason"]["anyOf"]
         [2]["properties"]["objection"];
@@ -71,14 +93,17 @@ fn located(row: &Value) -> Result<()> {
 fn check_objection(packet: &Packet, row: &Value) -> Result<()> {
     if !matches!(
         packet.authoring_version,
-        Some(13 | 14 | 15 | 16 | STANDARD_VERSION)
+        Some(13 | 14 | 15 | 16 | 17 | STANDARD_VERSION)
     ) {
         return Ok(());
     }
     let id = row["unit_id"].as_u64().context("Missing scope unit")? as usize;
     let m = parse_note(&packet.candidate)?.0;
     let reason = &row["reason"];
-    let current = matches!(packet.authoring_version, Some(15 | 16 | STANDARD_VERSION));
+    let current = matches!(
+        packet.authoring_version,
+        Some(15 | 16 | 17 | STANDARD_VERSION)
+    );
     let binding = calculations::bindings(packet, &m)?;
     let anchor = binding.get(&id);
     let proof = if current {
@@ -145,13 +170,49 @@ fn check_objection(packet: &Packet, row: &Value) -> Result<()> {
     Ok(())
 }
 
+// A decision is material to a specific candidate unit. Verify the locator,
+// never infer the semantic relationship from the presence of a source.
+fn scope_anchor(p: &Packet, row: &Value) -> Result<Option<Value>> {
+    if p.authoring_version != Some(STANDARD_VERSION) {
+        return Ok(None);
+    }
+    let id = row["unit_id"].as_u64().context("Missing unit")? as usize;
+    let decision = row["status"] == "decision_required";
+    if let Some(q) = row["reason"].get("request_quote") {
+        let quote = q.as_str().unwrap_or_default();
+        ensure!(
+            decision
+                && !quote.trim().is_empty()
+                && p.task_request.as_ref().is_some_and(|t| t.contains(quote)),
+            "Unit {id} must quote the current task exactly for decision_required"
+        );
+        return Ok(Some(json!({"request_quote":quote})));
+    }
+    if !decision {
+        return Ok(None);
+    }
+    let meta = parse_note(&p.candidate)?.0;
+    for e in row["evidence"].as_array().into_iter().flatten() {
+        if let Some(anchor) = eligibility::decision_anchor(p, &meta, id, e) {
+            return Ok(Some(anchor));
+        }
+    }
+    anyhow::bail!(
+        "Unit {id}: locate the required choice in an eligible original or inherited obligation or quote the task request. Use revision_required for a correctable claim."
+    )
+}
+
 pub(super) fn normalize_reasons(packet: &Packet, value: &mut Value) -> Result<()> {
     let mut reasons = vec![];
     for u in value["units"].as_array_mut().context("Expected units")? {
         if issue(u) {
             located(u)?;
             check_objection(packet, u)?;
-            let reason = u["reason"].take();
+            let anchor = scope_anchor(packet, u)?;
+            let mut reason = u["reason"].take();
+            if let Some(anchor) = anchor {
+                reason["scope_anchor"] = anchor;
+            }
             u["reason"] = reason["rationale"].clone();
             reasons.push(reason);
         } else {
@@ -168,6 +229,9 @@ pub(super) fn normalize_reasons(packet: &Packet, value: &mut Value) -> Result<()
         .iter_mut()
         .zip(reasons)
     {
+        if let Some(anchor) = r.get("scope_anchor") {
+            f["scope_anchor"] = anchor.clone();
+        }
         if let Some(obj) = r.get("objection") {
             f["objection"] = obj.clone();
         }
@@ -194,7 +258,7 @@ impl Observation {
             if rows.len() > 256 {
                 return None;
             }
-            Some(rows.iter().filter(|row|issue(row)&&located(row).is_ok()&&check_objection(packet,row).is_ok()).filter_map(|row|{
+            Some(rows.iter().filter(|row|issue(row)&&located(row).is_ok()&&check_objection(packet,row).is_ok()&&scope_anchor(packet,row).is_ok()).filter_map(|row|{
                 let id=row["unit_id"].as_u64()? as usize;
                 (packet.units.iter().any(|u|u.id==id) && calculations::generated(&m,id).is_none()
                  && rows.iter().filter(|u|u["unit_id"]==id).count()==1).then(||json!({"unit_id":id,"rule":row["reason"]["rule"],"rationale":row["reason"]["rationale"],"correction":row["reason"]["correction"]}))
@@ -207,6 +271,27 @@ impl Observation {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn a_choice_can_be_located_in_the_request_but_not_in_a_suggested_extension() {
+        let candidate = "---\ntype: prd\n---\nRetain the service response.";
+        let mut p:Packet=serde_json::from_value(json!({"authoring_version":STANDARD_VERSION,"document_language":"en","path":"prd.md",
+            "task_request":"Specify retry limits for network timeouts.",
+            "candidate":candidate,"candidate_sha256":hash(candidate.as_bytes()),"units":review_units(candidate).unwrap(),"sources":[]})).unwrap();
+        let mut row = json!({"unit_id":1,"status":"decision_required","reason":{"request_quote":"retry limits for network timeouts"},"evidence":[]});
+        assert_eq!(
+            scope_anchor(&p, &row).unwrap().unwrap()["request_quote"],
+            row["reason"]["request_quote"]
+        );
+        row["reason"]["request_quote"] = json!("batch processing");
+        assert!(scope_anchor(&p, &row).is_err());
+        row["reason"]
+            .as_object_mut()
+            .unwrap()
+            .remove("request_quote");
+        assert!(scope_anchor(&p, &row).is_err());
+        p.authoring_version = Some(17);
+        assert!(scope_anchor(&p, &row).unwrap().is_none());
+    }
     #[test]
     fn blocking_a_scope_requires_two_real_locations() {
         let candidate = "---\ntype: plan\nevidence_ranges: [{path: original, sha256: h, start_line: 2, end_line: 2}]\ncalculation_proofs: {dev: {unit_id: 2, rendered: computed, definition: {name: dev, source: original, line: 2}}}\n---\ndev for all sites\ncomputed";

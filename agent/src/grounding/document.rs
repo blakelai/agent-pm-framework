@@ -64,12 +64,21 @@ fn v2() -> &'static Frozen {
     &V2
 }
 
-pub(crate) const STANDARD_VERSION: u8 = 17;
+pub(crate) const STANDARD_VERSION: u8 = 18;
+fn v17() -> &'static Frozen {
+    static V17: std::sync::LazyLock<Frozen> = std::sync::LazyLock::new(|| Frozen {
+        standard: include_str!("../../resources/prompts/reviewer/document-standard-v17.md").into(),
+        reviewer: include_str!("../../resources/prompts/reviewer/document-v17.md").into(),
+        schema: findings::v17_schema(spec()),
+        ..v16().clone()
+    });
+    &V17
+}
 fn v16() -> &'static Frozen {
     static V16: std::sync::LazyLock<Frozen> = std::sync::LazyLock::new(|| Frozen {
         standard: include_str!("../../resources/prompts/reviewer/document-standard-v16.md").into(),
         reviewer: include_str!("../../resources/prompts/reviewer/document-v16.md").into(),
-        schema: findings::current_schema(spec()),
+        schema: findings::v17_schema(spec()),
         ..v15().clone()
     });
     &V16
@@ -78,7 +87,7 @@ fn v15() -> &'static Frozen {
     static V15: std::sync::LazyLock<Frozen> = std::sync::LazyLock::new(|| Frozen {
         standard: include_str!("../../resources/prompts/reviewer/document-standard-v15.md").into(),
         reviewer: include_str!("../../resources/prompts/reviewer/document-v15.md").into(),
-        schema: findings::current_schema(spec()),
+        schema: findings::v17_schema(spec()),
         ..v14().clone()
     });
     &V15
@@ -180,6 +189,9 @@ pub(crate) fn reusable_policy(version: u8, digest: &str, meta: &Value) -> bool {
     }
     // v11 changes how a verdict is submitted. Verified v10 support
     // remains valid under its original rule set, including for plans.
+    if version == 17 {
+        return hash(standard(&v17().standard, meta).as_bytes()) == digest;
+    }
     if version == 16 {
         return hash(standard(&v16().standard, meta).as_bytes()) == digest;
     }
@@ -259,6 +271,8 @@ impl Packet {
             self.authoring_version,
             self.authoring_sha256.is_some(),
         ) {
+            (Contract::DocumentV3, Some(17), _) => Some(v17()),
+
             (Contract::DocumentV3, Some(16), _) => Some(v16()),
 
             (Contract::DocumentV3, Some(15), _) => Some(v15()),
@@ -316,7 +330,7 @@ pub(super) fn policy(packet: &Packet) -> String {
         );
     }
     let frozen = packet.frozen_standard();
-    if let Some(12..=16) = packet.authoring_version {
+    if let Some(12..=17) = packet.authoring_version {
         let frozen = frozen.expect("versioned document review");
         return format!("{}\n{}\n", standard(&frozen.standard, &m), frozen.reviewer);
     }
@@ -567,6 +581,30 @@ mod tests {
         }
     }
 
+    #[test]
+    fn v17_preserves_the_prior_scope_contract() {
+        assert_eq!(
+            hash(v17().standard.as_bytes()),
+            "fd45cc820fae934c27cede19aa575d7f8072256d081f4c5ff200a4e00e914edd"
+        );
+        assert_eq!(
+            hash(v17().reviewer.as_bytes()),
+            "b9705cbd8091b6aea6601889135a7956101da3f1703825456c6e0bcce704d385"
+        );
+        assert!(
+            !v17()
+                .schema
+                .parameters
+                .to_string()
+                .contains("request_quote")
+        );
+        assert!(
+            findings::current_schema(spec())
+                .parameters
+                .to_string()
+                .contains("request_quote")
+        );
+    }
     #[test]
     fn v15_keeps_the_original_premise_contract() {
         assert!(v15().schema.parameters.to_string().contains("premise_ref"));

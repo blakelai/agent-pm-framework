@@ -1196,7 +1196,7 @@ fn pending_inventory(
                 "Package hold is outside its BRD"
             );
             BTreeSet::from([parent.path.clone()])
-        } else if let Some(root) = context.pending_roots(records, &d.path, &parents)? {
+        } else if let Some(root) = context.pending_roots(records, d, &parents)? {
             root
         } else {
             continue;

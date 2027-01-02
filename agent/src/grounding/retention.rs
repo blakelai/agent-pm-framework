@@ -5,6 +5,8 @@ impl Packet {
     pub(crate) fn retain_verified(&mut self, w: &Workspace, old: &Observation) -> Result<()> {
         let prior = &old.packet;
         if prior.authoring_version != Some(STANDARD_VERSION)
+            || prior.task_request != self.task_request
+            || prior.impact_only != self.impact_only
             || prior.path != self.path
             || prior.authoring_sha256 != self.authoring_sha256
             || prior.partial_line.is_some()

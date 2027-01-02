@@ -19,6 +19,8 @@ fn fixture() -> (Packet, Value) {
         authoring_sha256: None,
         authoring_version: None,
         plan_holds: vec![],
+        task_request: None,
+        impact_only: Default::default(),
         inherited: Vec::new(),
         reviewed_ac_lines: Default::default(),
         archive_pins: Default::default(),

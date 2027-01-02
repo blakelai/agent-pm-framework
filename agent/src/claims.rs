@@ -43,6 +43,8 @@ struct Page {
     policy_sha256: String,
     standard_version: u8,
     packet_sha256: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    basis_packet_sha256: Option<String>,
     review_sha256: String,
     pins: BTreeMap<String, String>,
     upstream: BTreeMap<String, String>,
@@ -295,11 +297,23 @@ pub(crate) fn verified_review(w: &Workspace, p: &Packet, r: &Review) -> Result<b
     };
     Ok(page.packet_sha256 == p.fingerprint()? && page.review_sha256 == digest(r)?)
 }
+// A later user instruction cannot change the evidence of an identical saved
+// claim. Only a no-op lookup excludes this private context. Review, approval,
+// retention and commit always bind the full packet, including the instruction.
+fn basis_packet(p: &Packet) -> Result<String> {
+    let mut basis = p.clone();
+    basis.task_request = None;
+    basis.fingerprint()
+}
 pub(crate) fn verified(w: &Workspace, p: &Packet) -> Result<Option<Receipt>> {
     let Ok((r, page)) = resolve(w, &p.path, &p.candidate_sha256, &mut BTreeSet::new()) else {
         return Ok(None);
     };
-    Ok((page.packet_sha256 == p.fingerprint()?).then_some(r))
+    let current = match page.basis_packet_sha256 {
+        Some(digest) => digest == basis_packet(p)?,
+        None => page.packet_sha256 == p.fingerprint()?,
+    };
+    Ok(current.then_some(r))
 }
 
 // Each derived edge keeps immediate claim identities and a de-duplicated
@@ -502,6 +516,11 @@ pub(crate) fn prepare(w: &Workspace, p: &Packet, review: &Review) -> Result<Publ
         policy_sha256: p.authoring_sha256.clone().context("Missing policy")?,
         standard_version: p.authoring_version.context("Missing standard")?,
         packet_sha256: p.fingerprint()?,
+        basis_packet_sha256: p
+            .task_request
+            .as_ref()
+            .map(|_| basis_packet(p))
+            .transpose()?,
         review_sha256: digest(review)?,
         pins: p.pins().map(|(k, v)| (k.clone(), v.clone())).collect(),
         upstream: p
@@ -813,6 +832,7 @@ pub(crate) fn eligible(p: &Packet, unit: usize, e: &Support) -> bool {
                 | 14
                 | 15
                 | 16
+                | 17
                 | crate::grounding::STANDARD_VERSION
         )
     ) {

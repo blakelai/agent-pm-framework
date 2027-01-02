@@ -128,6 +128,11 @@ pub struct Packet {
     pub authoring_version: Option<u8>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub plan_holds: Vec<PlanHold>,
+    // Private review context only. Neither input is a numbered source.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub task_request: Option<String>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub impact_only: BTreeMap<String, Value>,
     /// Populated only after checking the answer against the live Question and session.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub resolved_answers: BTreeMap<String, ResolvedAnswer>,
@@ -1098,6 +1103,7 @@ impl Packet {
         let crate::clarification::ProvisionalScope {
             roots,
             questions: pending,
+            impact_only,
             advisory_pins,
         } = crate::clarification::provisional_questions(
             w,
@@ -1114,6 +1120,11 @@ impl Packet {
             &candidate,
             citations,
         )?;
+        if pending.is_empty() && !impact_only.is_empty() {
+            let mut packet = Self::ordinary_candidate(w, args, candidate)?;
+            packet.impact_only = impact_only;
+            return Ok(packet);
+        }
         ensure!(
             !pending.is_empty(),
             "Pending scope changed; resubmit through ordinary review"
@@ -1255,6 +1266,7 @@ impl Packet {
                 "A verified conclusion section is required"
             );
         }
+        packet.impact_only = impact_only;
         packet.plan_holds = plan_holds(&packet, &text, |path| questions.held_remainder(path))?;
         Ok(packet)
     }
@@ -1501,6 +1513,8 @@ impl Packet {
             authoring_sha256: None,
             authoring_version: None,
             plan_holds: vec![],
+            task_request: None,
+            impact_only: BTreeMap::new(),
             resolved_answers,
             delivery_focused: w.delivery_focused()?,
             document_language: w.language()?,
@@ -1927,13 +1941,16 @@ impl Packet {
         }
         if matches!(
             self.authoring_version,
-            Some(12 | 13 | 14 | 15 | 16 | STANDARD_VERSION)
+            Some(12 | 13 | 14 | 15 | 16 | 17 | STANDARD_VERSION)
         ) && meta.get("calculation_proofs").is_some()
         {
-            if matches!(self.authoring_version, Some(15 | 16 | STANDARD_VERSION)) {
+            if matches!(
+                self.authoring_version,
+                Some(15 | 16 | 17 | STANDARD_VERSION)
+            ) {
                 let bindings = calculations::bindings(self, &meta)?;
                 packet["calculation_premises"] = json!(bindings);
-                if matches!(self.authoring_version, Some(16 | STANDARD_VERSION)) {
+                if matches!(self.authoring_version, Some(16 | 17 | STANDARD_VERSION)) {
                     for (id, binding) in bindings {
                         let def = &meta["calculation_proofs"][binding.calculation]["definition"];
                         packet["calculation_premises"][id.to_string()]["required_input"] = json!(
@@ -1950,7 +1967,10 @@ impl Packet {
         } else if let Some(a) = self.allocation(&meta) {
             // Do not juxtapose a nominal all-period total with an
             // independently scoped, calendar-bound expression.
-            if matches!(self.authoring_version, Some(15 | 16 | STANDARD_VERSION)) {
+            if matches!(
+                self.authoring_version,
+                Some(15 | 16 | 17 | STANDARD_VERSION)
+            ) {
                 let mut background = a.data;
                 background.as_object_mut().unwrap().remove("calculation");
                 packet["planning_context"] = background;
@@ -1968,13 +1988,16 @@ impl Packet {
             source["source_id"] = json!(i + 1);
             if self.contract.document() {
                 let ranges = self.eligible_ranges(i, &meta);
-                if matches!(self.authoring_version, Some(15 | 16 | STANDARD_VERSION)) {
+                if matches!(
+                    self.authoring_version,
+                    Some(15 | 16 | 17 | STANDARD_VERSION)
+                ) {
                     let s = &self.sources[i];
                     let direct = crate::claims::primary(&s.path)
                         || self.extraction_ranges.contains_key(&s.path);
                     source["independent_ranges"] = if direct { json!(ranges) } else { json!([]) };
                 }
-                if matches!(self.authoring_version, Some(16 | STANDARD_VERSION)) {
+                if matches!(self.authoring_version, Some(16 | 17 | STANDARD_VERSION)) {
                     source["inherited_lines"] = eligibility::inherited(self, i, &ranges);
                 }
                 source["eligible_ranges"] = json!(ranges);
@@ -2112,6 +2135,8 @@ pub enum Decision {
 pub struct Finding {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub objection: Option<Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scope_anchor: Option<Value>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rule: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -2826,7 +2851,7 @@ fn normalize_evidence(
                         && packet.independent_quote(b, false),
                     "Overlapping citations must be nonblank and within verified decision scope"
                 );
-                if matches!(packet.authoring_version, Some(16 | STANDARD_VERSION))
+                if matches!(packet.authoring_version, Some(16 | 17 | STANDARD_VERSION))
                     && (a.start_line, a.end_line) != (b.start_line, b.end_line)
                     && !packet.original_quote(a)
                 {
@@ -2921,7 +2946,7 @@ fn coalesce(packet: &Packet, review: &mut Review, metadata: &Value) {
                 let hi = left.end_line.max(right.end_line).unwrap();
                 // Never join distinct grants, even if their line sets intersect.
                 if source.requires_decision_span()
-                    || matches!(packet.authoring_version, Some(16 | STANDARD_VERSION))
+                    || matches!(packet.authoring_version, Some(16 | 17 | STANDARD_VERSION))
                         && !packet.original_quote(left)
                     || pins.is_some_and(|p| !pinned(p, &source.path, &source.sha256, lo, hi))
                 {
@@ -2975,7 +3000,7 @@ fn check_review(packet: &Packet, mut value: Value, policy: Interpretation) -> Re
         Interpretation::RepairProbe | Interpretation::PriorRepair => Interpretation::Current,
         other => other,
     };
-    let probe = (matches!(packet.authoring_version, Some(16 | STANDARD_VERSION))
+    let probe = (matches!(packet.authoring_version, Some(16 | 17 | STANDARD_VERSION))
         && bad_roster.is_empty()
         && blanks.is_empty()
         && outside.is_empty())
@@ -3031,7 +3056,7 @@ fn check_decoded(
     let mut review: Review = serde_json::from_value(value)?;
     if matches!(
         packet.authoring_version,
-        Some(12 | 13 | 14 | 15 | 16 | STANDARD_VERSION)
+        Some(12 | 13 | 14 | 15 | 16 | 17 | STANDARD_VERSION)
     ) {
         review.assessments.extend(packet.retained.iter().cloned());
         if !packet.retained.is_empty() {
@@ -3064,7 +3089,7 @@ fn check_decoded(
     {
         if matches!(
             packet.authoring_version,
-            Some(5 | 6 | 7 | 8 | 9 | 10 | 11 | 12 | 13 | 14 | 15 | 16 | STANDARD_VERSION)
+            Some(5 | 6 | 7 | 8 | 9 | 10 | 11 | 12 | 13 | 14 | 15 | 16 | 17 | STANDARD_VERSION)
         ) {
             test_design::check_coverage(packet, &metadata, &review.assessments)?;
         } else if provisional {
@@ -3374,7 +3399,7 @@ fn check_decoded(
                 // even if another unit also needs a corrected allocation proof.
                 let calculated = if matches!(
                     packet.authoring_version,
-                    Some(8 | 9 | 10 | 11 | 12 | 13 | 14 | 15 | 16 | STANDARD_VERSION)
+                    Some(8 | 9 | 10 | 11 | 12 | 13 | 14 | 15 | 16 | 17 | STANDARD_VERSION)
                 ) && !matches!(review.decision, Decision::Supported)
                 {
                     allocation
@@ -3404,7 +3429,8 @@ fn check_decoded(
                 let independent = assessment.evidence.iter().any(|e| {
                     let eligible = match packet.authoring_version {
                         Some(
-                            5 | 6 | 7 | 8 | 9 | 10 | 11 | 12 | 13 | 14 | 15 | 16 | STANDARD_VERSION,
+                            5 | 6 | 7 | 8 | 9 | 10 | 11 | 12 | 13 | 14 | 15 | 16 | 17
+                            | STANDARD_VERSION,
                         ) => {
                             eligibility::qualifies(packet, assessment.unit_id, e)
                                 || packet.authoring_version == Some(6)
@@ -3429,7 +3455,7 @@ fn check_decoded(
                     };
                     eligible && packet.independent_quote(e, false)
                 });
-                if matches!(packet.authoring_version, Some(16 | STANDARD_VERSION))
+                if matches!(packet.authoring_version, Some(16 | 17 | STANDARD_VERSION))
                     && !(calculated || marker_only || independent)
                 {
                     let fault = eligibility::Fault::context(packet, assessment);

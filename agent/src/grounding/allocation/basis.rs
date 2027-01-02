@@ -97,8 +97,10 @@ impl Packet {
 
     fn basis(&self, unit: &Unit, a: &Assessment, ranges: &[[f64; 2]], applies: bool) -> Basis {
         let visible;
-        let claim = if matches!(self.authoring_version, Some(15 | 16 | STANDARD_VERSION))
-            && unit.text.contains('[')
+        let claim = if matches!(
+            self.authoring_version,
+            Some(15 | 16 | 17 | STANDARD_VERSION)
+        ) && unit.text.contains('[')
         {
             visible = visible_claim(&unit.text, |label| {
                 self.sources.iter().any(|s| s.path == label)
@@ -133,7 +135,7 @@ impl Packet {
         // conclusion. It cannot supply a person-day calculation.
         if matches!(
             self.authoring_version,
-            Some(10 | 11 | 12 | 13 | 14 | 15 | 16 | STANDARD_VERSION)
+            Some(10 | 11 | 12 | 13 | 14 | 15 | 16 | 17 | STANDARD_VERSION)
         ) && !applies
             && !units::has_measure(&unit.text)
             && a.evidence.iter().any(|e| {
@@ -222,7 +224,7 @@ impl Packet {
     ) -> Result<Option<Value>> {
         if !matches!(
             self.authoring_version,
-            Some(9 | 10 | 11 | 12 | 13 | 14 | 15 | 16 | STANDARD_VERSION)
+            Some(9 | 10 | 11 | 12 | 13 | 14 | 15 | 16 | 17 | STANDARD_VERSION)
         ) {
             return self.historical_units(allocation, a);
         }
@@ -240,10 +242,10 @@ impl Packet {
         grants.retain(|id, _| a.applies_decisions.contains(id));
         if matches!(
             self.authoring_version,
-            Some(12 | 13 | 14 | 15 | 16 | STANDARD_VERSION)
+            Some(12 | 13 | 14 | 15 | 16 | 17 | STANDARD_VERSION)
         ) {
             self.check_jurisdiction(&grants)?;
-            if self.authoring_version == Some(STANDARD_VERSION) {
+            if matches!(self.authoring_version, Some(17 | STANDARD_VERSION)) {
                 // A literal invocation of the native PERT expression with
                 // a result is not a source row. Do not recover numbers from it.
                 static PERT: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
@@ -271,7 +273,7 @@ impl Packet {
                 // though no authored quantity inherits that proof.
                 if matches!(
                     self.authoring_version,
-                    Some(13 | 14 | 15 | 16 | STANDARD_VERSION)
+                    Some(13 | 14 | 15 | 16 | 17 | STANDARD_VERSION)
                 ) {
                     return Ok(None);
                 }
@@ -279,7 +281,7 @@ impl Packet {
                 result["input_grants"] = json!(grants);
                 return Ok(Some(result));
             }
-            if self.authoring_version == Some(STANDARD_VERSION) {
+            if matches!(self.authoring_version, Some(17 | STANDARD_VERSION)) {
                 // Decision grants still bind the actual revision. Prose cannot
                 // create a calculation edge, even with a supported verdict.
                 if !grants.is_empty() {
@@ -315,7 +317,7 @@ impl Packet {
         // A qualitative choice grounded in the settings is also revision-bound.
         if matches!(
             self.authoring_version,
-            Some(10 | 11 | 12 | 13 | 14 | 15 | 16 | STANDARD_VERSION)
+            Some(10 | 11 | 12 | 13 | 14 | 15 | 16 | 17 | STANDARD_VERSION)
         ) || matches!(basis, Basis::Allocation | Basis::Comparison)
             || a.evidence
                 .iter()
@@ -329,7 +331,7 @@ impl Packet {
             Basis::Allocation | Basis::Comparison
                 if matches!(
                     self.authoring_version,
-                    Some(12 | 13 | 14 | 15 | 16 | STANDARD_VERSION)
+                    Some(12 | 13 | 14 | 15 | 16 | 17 | STANDARD_VERSION)
                 ) =>
             {
                 anyhow::bail!(

@@ -2929,6 +2929,8 @@ impl Runtime {
         let (mut packet, scoped) = grounding::Packet::document(w, args, s)?;
         crate::claims::validate_identity(&packet)?;
         packet.bind_standard()?;
+        // One explicit task input, never tool results, clarification replies or history.
+        packet.task_request = s.chat.as_ref().and_then(|c| c.instructions.last()).cloned();
         if scoped {
             s.bind_pending_dependencies(w, &mut packet, &args["citations"])?;
         }

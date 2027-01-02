@@ -830,7 +830,7 @@ impl Session {
         if self.is_chat() {
             // Admission already checked every exact Question and published
             // sibling. Bind each open scope to its own review unit.
-            if meta["type"] != "delivery_plan" {
+            if meta["type"] != "delivery_plan" && meta.get("pending_decisions").is_some() {
                 packet.bind_deferred_units(w, &meta, &body, |p| self.held_remainder(p))?;
             }
         } else {

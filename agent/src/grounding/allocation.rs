@@ -57,7 +57,7 @@ impl Packet {
     pub(crate) fn allocation(&self, m: &Value) -> Option<Allocation> {
         if !matches!(
             self.authoring_version,
-            Some(6 | 7 | 8 | 9 | 10 | 11 | 12 | 13 | 14 | 15 | 16 | STANDARD_VERSION)
+            Some(6 | 7 | 8 | 9 | 10 | 11 | 12 | 13 | 14 | 15 | 16 | 17 | STANDARD_VERSION)
         ) || !matches!(m["type"].as_str(), Some("plan" | "delivery_plan"))
             || m.get("capacity_source").is_some()
             || m.get("forecast_version").is_some()
@@ -91,7 +91,7 @@ impl Packet {
             "project_sha256":project.sha256,"authority":"scenario_only_without_independent_confirmation"});
         if matches!(
             self.authoring_version,
-            Some(7 | 8 | 9 | 10 | 11 | 12 | 13 | 14 | 15 | 16 | STANDARD_VERSION)
+            Some(7 | 8 | 9 | 10 | 11 | 12 | 13 | 14 | 15 | 16 | 17 | STANDARD_VERSION)
         ) {
             data["input_sha256"] = json!(input_digest(&project.sha256, &p.sha256, &f.sha256));
         }
@@ -104,7 +104,7 @@ impl Packet {
         };
         if matches!(
             self.authoring_version,
-            Some(9 | 10 | 11 | 12 | 13 | 14 | 15 | 16 | STANDARD_VERSION)
+            Some(9 | 10 | 11 | 12 | 13 | 14 | 15 | 16 | 17 | STANDARD_VERSION)
         ) {
             data["formula_version"] = json!("allocation_capacity/v1");
             data["balance_convention"] = json!(
@@ -112,7 +112,7 @@ impl Packet {
             );
             if !matches!(
                 self.authoring_version,
-                Some(12 | 13 | 14 | 15 | 16 | STANDARD_VERSION)
+                Some(12 | 13 | 14 | 15 | 16 | 17 | STANDARD_VERSION)
             ) {
                 data["comparisons"] = units::comparisons(&units, &data["values"]);
             }

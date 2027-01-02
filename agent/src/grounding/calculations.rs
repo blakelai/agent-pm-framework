@@ -607,7 +607,10 @@ pub(super) struct Anchor {
 /// Only verified slot locations create anchors. Background values never do.
 pub(super) fn bindings(packet: &Packet, m: &Value) -> Result<BTreeMap<usize, Anchor>> {
     let mut map = BTreeMap::new();
-    if !matches!(packet.authoring_version, Some(15 | 16 | STANDARD_VERSION)) {
+    if !matches!(
+        packet.authoring_version,
+        Some(15 | 16 | 17 | STANDARD_VERSION)
+    ) {
         return Ok(map);
     }
     for (name, proof) in m["calculation_proofs"].as_object().into_iter().flatten() {
@@ -686,7 +689,7 @@ pub(super) fn complete(packet: &Packet, review: &mut Review) -> Result<()> {
                 .iter()
                 .find(|a| a.unit_id == id - 1)
                 .context("Missing calculation scope assessment")?;
-            let current = matches!(packet.authoring_version, Some(16 | STANDARD_VERSION));
+            let current = matches!(packet.authoring_version, Some(16 | 17 | STANDARD_VERSION));
             let required = current
                 .then(|| eligibility::required_input(packet, &m, a.unit_id, def))
                 .flatten();
@@ -710,7 +713,7 @@ pub(super) fn complete(packet: &Packet, review: &mut Review) -> Result<()> {
                                     || crate::claims::eligible(packet, a.unit_id, e))))
                 });
             if !supported
-                && matches!(packet.authoring_version, Some(16 | STANDARD_VERSION))
+                && matches!(packet.authoring_version, Some(16 | 17 | STANDARD_VERSION))
                 && a.classification == Classification::Supported
             {
                 return Err(eligibility::Fault::new(a, true, required).into());

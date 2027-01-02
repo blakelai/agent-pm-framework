@@ -1159,6 +1159,7 @@ pub(crate) fn matches_pending_roots(row: &Value, roots: &BTreeSet<String>) -> bo
 }
 
 pub(crate) struct ProvisionalScope {
+    pub impact_only: BTreeMap<String, Value>,
     pub roots: BTreeMap<String, BTreeSet<String>>,
     pub questions: Vec<(String, String, String)>,
     // A publication may contain several decisions. Bind eligibility to the
@@ -1180,6 +1181,7 @@ pub(crate) fn provisional_questions(
     let case = case_reachability(&records, path, content, citations)?;
     let meta = records::parse_document(path, content)?.metadata;
     let mut questions = Vec::new();
+    let mut impact_only = BTreeMap::new();
     let mut advisory_pins = BTreeMap::new();
     let lineage: BTreeSet<_> = parents.iter().map(|d| d.path.as_str()).collect();
     let mut roots = BTreeMap::new();
@@ -1221,8 +1223,26 @@ pub(crate) fn provisional_questions(
                 "Unresolved dependency outside the draft lineage: {}",
                 q.path
             );
+            let kind = records::string(&meta, "type")?;
+            let inherited = context.inherited_roots(&records, &kind, parents)?;
+            // A later impact list is not a retroactive edit to a pinned ancestor.
+            // Keep explicit, existing and split holds in the normal admission path.
+            if inherited.is_empty()
+                && crate::grounding::design_parent(&kind).is_some()
+                && parents.iter().any(|p| context.direct.contains(&p.path))
+                && !records
+                    .active
+                    .iter()
+                    .any(|d| d.path == path && context.registered(d))
+                && !citations.iter().any(|pin| pin["path"] == q.path)
+                && session.unanswered(q)
+                && session.held_remainder(&q.path).is_none()
+            {
+                impact_only.insert(q.path.clone(), json!({"title":q.title,"sha256":q.hash}));
+                continue;
+            }
             let paths = context
-                .pending_roots(&records, path, parents)?
+                .roots(path, inherited)
                 .with_context(|| format!("Unresolved dependency blocks this draft: {}", q.path))?;
             context.admit(&records, session, &paths, citations)?;
             if crate::draft_lifecycle::discussion(&meta, path) {
@@ -1367,6 +1387,7 @@ pub(crate) fn provisional_questions(
     }
     questions.sort();
     Ok(ProvisionalScope {
+        impact_only,
         roots,
         questions,
         advisory_pins,
@@ -1448,20 +1469,56 @@ impl<'a> VerifiedDecisionContext<'a> {
     pub(crate) fn pending_roots(
         &self,
         records: &Records,
-        path: &str,
+        target: &Document,
         parents: &[Document],
     ) -> Result<Option<BTreeSet<String>>> {
+        Ok(self.roots(
+            &target.path,
+            self.inherited_roots(records, &target.kind, parents)?,
+        ))
+    }
+    fn roots(&self, path: &str, mut inherited: BTreeSet<String>) -> Option<BTreeSet<String>> {
+        if inherited.is_empty() && self.direct.contains(path) {
+            inherited.insert(path.into());
+        }
+        (!inherited.is_empty()).then_some(inherited)
+    }
+    fn registered(&self, d: &Document) -> bool {
+        let q = self.question;
+        let m = &d.metadata;
+        crate::traceability::recorded_paths(m).any(|p| p == q.path)
+            || m["pending_decisions"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .any(|row| row["id"] == q.metadata["id"])
+            || m["evidence_ranges"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .any(|pin| pin["path"] == q.path)
+    }
+    fn inherited_roots(
+        &self,
+        records: &Records,
+        kind: &str,
+        parents: &[Document],
+    ) -> Result<BTreeSet<String>> {
         let q = self.question;
         let mut merged = BTreeSet::new();
-        for (d, roots) in crate::claims::lineage::pending_branches(records, parents, &self.direct)?
-        {
+        for (d, roots) in crate::claims::lineage::pending_branches(records, parents, |d| {
+            // Design edges select requirements or ACs. Joint discussions
+            // instead pin the whole parent ledger as a planning premise.
+            self.direct.contains(&d.path)
+                && (crate::grounding::design_parent(kind).is_none() || self.registered(d))
+        })? {
             // A case selects a subset of the owner's requirements. Verify the
             // complete owner row but propagate only the selected branches.
             let owner_scope;
             let recorded = if d.kind == "pbi" {
                 let upstream = crate::claims::lineage::recorded_design(records, d)?;
                 owner_scope = self
-                    .pending_roots(records, &d.path, &upstream)?
+                    .pending_roots(records, d, &upstream)?
                     .context("Missing acceptance owner scope")?;
                 &owner_scope
             } else {
@@ -1489,10 +1546,7 @@ impl<'a> VerifiedDecisionContext<'a> {
             );
             merged.extend(roots);
         }
-        if merged.is_empty() && self.direct.contains(path) {
-            merged.insert(path.into());
-        }
-        Ok((!merged.is_empty()).then_some(merged))
+        Ok(merged)
     }
 
     fn admit(

@@ -2246,6 +2246,99 @@ async fn ordinary_chat_publication_preserves_deferred_brd_scope() {
 }
 
 #[tokio::test]
+async fn later_impact_does_not_rewrite_a_parent_or_require_a_new_hold() {
+    for protocol in [Protocol::Responses, Protocol::ChatCompletions] {
+        let (_dir, w) = fixture();
+        let src = "01_Sources/Assets/request.md";
+        let brd = "04_Requirements/BRD-FIRST.md";
+        let prd = "04_Requirements/PRD-FIRST.md";
+        let fact = "Display the identifier on first print.";
+        atomic_write(&w.path(src).unwrap(), fact.as_bytes()).unwrap();
+        let reply = |name, args| fixture_reply(&protocol, "", vec![call(0, "wire", name, args)]);
+        let done = || fixture_reply(&protocol, "done", vec![]);
+        let (url, q, _, server) = server(vec![reply("read", json!({"target":src})), done()]).await;
+        configure_chat(&w, url, &protocol);
+        let store = store::Store::open(&w.path(".pm-agent/runtime.sqlite3").unwrap()).unwrap();
+        json_chat(&w).arg("Read the brief").output().await.unwrap();
+        let id = store.sessions().unwrap()[0].0.clone();
+        let load = || store.load::<Session>(&id).unwrap();
+        let mut pins = vec![
+            json!({"source_ref":chat_receipts(&load())[0]["source_ref"],"start_line":1,"end_line":1}),
+        ];
+        let mut meta = json!({"id":"BRD-FIRST","type":"brd","title":"First print","language":w.language().unwrap(),"doc_status":"draft"});
+        let mut sources = vec![src];
+        let mut parent = None;
+        for path in [brd, prd] {
+            let content = note(meta.clone(), &format!("# Print\n\n{fact}")).unwrap();
+            q.lock().unwrap().extend([
+                reply("write_draft",json!({"target":path,"base_ref":null,"content":content,"citations":pins})),
+                reply("submit_grounding_review",json!({"checked_sources":sources,"assessments":assessment_values(&content,src,fact),"findings":[]})),
+                done()]);
+            json_chat(&w)
+                .args(["--session", &id, "Draft only first print"])
+                .output()
+                .await
+                .unwrap();
+            if load().draft_preview.is_some() {
+                respond(&w, &id, json!({"action":"approve"}))
+                    .output()
+                    .await
+                    .unwrap();
+            }
+            let result = chat_receipts(&load()).pop().unwrap();
+            assert_eq!(
+                result["status"],
+                "saved",
+                "{path} {:?}",
+                chat_receipts(&load())
+                    .iter()
+                    .rev()
+                    .take(2)
+                    .collect::<Vec<_>>()
+            );
+            if path == prd {
+                assert_eq!(parent, Some(w.read(brd).unwrap()));
+                let session = load();
+                let packet = &session.draft_reviews.last().unwrap().packet;
+                assert_eq!(
+                    packet.task_request.as_deref(),
+                    Some("Draft only first print")
+                );
+                assert_eq!(packet.impact_only.len(), 1);
+                assert!(packet.plan_holds.is_empty());
+                assert!(!w.read(prd).unwrap().contains("QUESTION-"));
+                break;
+            }
+            parent = Some(w.read(brd).unwrap());
+            q.lock().unwrap().extend([reply("ask_clarification",json!({"questions":[{"id":"batch","header":"New scope","question":"Also support batch printing?","affected":[brd,prd]}]})),done()]);
+            json_chat(&w)
+                .args(["--session", &id, "Consider a later extension"])
+                .output()
+                .await
+                .unwrap();
+            let question = load().clarification_round[0].clone();
+            respond(&w, &id, json!({"action":"defer","question":question}))
+                .output()
+                .await
+                .unwrap();
+            q.lock()
+                .unwrap()
+                .extend([reply("read", json!({"target":brd})), done()]);
+            json_chat(&w)
+                .args(["--session", &id, "Read the parent"])
+                .output()
+                .await
+                .unwrap();
+            let r = chat_receipts(&load()).pop().unwrap();
+            meta = json!({"id":"PRD-FIRST","type":"prd","title":"First print","parents":[r["source_ref"]],"language":w.language().unwrap(),"doc_status":"draft"});
+            pins.push(json!({"source_ref":r["source_ref"],"start_line":1,"end_line":r["range"]["end_line"]}));
+            sources.push(brd);
+        }
+        server.abort();
+    }
+}
+
+#[tokio::test]
 async fn ordinary_chat_conditional_plan_requires_pending_pins() {
     for protocol in [Protocol::Responses, Protocol::ChatCompletions] {
         let (_dir, w) = fixture();
@@ -2255,7 +2348,7 @@ async fn ordinary_chat_conditional_plan_requires_pending_pins() {
         let done = || fixture_reply(&protocol, "done", vec![]);
         let titles = ["Automatic waitlist?", "Delivery order?"];
         let questions=titles.iter().enumerate().map(|(i,t)|json!({"id":i.to_string(),"header":"Enrolment","question":t,"affected":[brd]})).collect::<Vec<_>>();
-        let (url, q, _, server) = server(vec![
+        let (url, q, traffic, server) = server(vec![
             reply("ask_clarification", json!({"questions":questions})),
             done(),
         ])
@@ -2583,6 +2676,21 @@ async fn ordinary_chat_conditional_plan_requires_pending_pins() {
         // Two inherited holds and a new local one coexist on the same draft.
         let evidence = fixture_evidence(&w, src, fact).await;
         let prd = "04_Requirements/PRD-CLASS.md";
+        // A later impact notification cannot change the pinned parent. The
+        // selected scope still carries both earlier holds and its own question.
+        let original_parent = w.read(brd).unwrap();
+        q.lock().unwrap().extend([reply("ask_clarification",json!({"questions":[{"id":"extra","header":"Expansion","question":"Add batch processing?","affected":[brd,prd]}]})),done()]);
+        let _ = json_chat(&w)
+            .args(["--session", &id, "Consider a separate extension"])
+            .output()
+            .await
+            .unwrap();
+        let impacted = load().clarification_round[0].clone();
+        let _ = respond(&w, &id, json!({"action":"defer","question":impacted}))
+            .output()
+            .await
+            .unwrap();
+
         q.lock().unwrap().extend([reply("ask_clarification",json!({"questions":[{"id":"local","header":"Access","question":"Check eligibility?","affected":[prd]}]})),done()]);
         let _ = json_chat(&w)
             .args(["--session", &id, "Clarify eligibility"])
@@ -2689,6 +2797,43 @@ async fn ordinary_chat_conditional_plan_requires_pending_pins() {
             assert_eq!(saved["version"], version);
             base = result["document"]["ref"].clone();
             let rows = saved["pending_decisions"].as_array().unwrap();
+            assert_eq!(w.read(brd).unwrap(), original_parent);
+            {
+                let frames = traffic.lock().unwrap();
+                let last = frames
+                    .iter()
+                    .rev()
+                    .find(|r| {
+                        r["tools"][0]
+                            .to_string()
+                            .contains("submit_grounding_review")
+                    })
+                    .unwrap();
+                let packet: Value = serde_json::from_str(
+                    last.get("input")
+                        .unwrap_or(&last["messages"])
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .find(|m| m["role"] == "user")
+                        .unwrap()["content"]
+                        .as_str()
+                        .unwrap(),
+                )
+                .unwrap();
+                assert_eq!(
+                    packet["impact_only"][&impacted]["sha256"],
+                    hash(w.read(&impacted).unwrap().as_bytes())
+                );
+                assert!(
+                    !packet["sources"]
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .any(|s| s["path"] == impacted)
+                );
+                assert!(!packet["candidate"].as_str().unwrap().contains(&impacted));
+            }
             assert_eq!(rows.len(), 3);
             for row in rows {
                 let direct = row["question_sha256"] == hash(w.read(&local).unwrap().as_bytes());
@@ -3428,6 +3573,9 @@ async fn ordinary_chat_brd_separates_open_choices_from_unsupported_decisions() {
                     )
                 };
                 assessments[2] = json!({"unit_id":3,"classification":class,"evidence":[],"rationale":"No decision is authorized."});
+                if material {
+                    assessments[2]["evidence"] = json!([{"path":src,"line":1}]);
+                }
                 q.lock().unwrap().extend([
                     reply("write_draft",json!({"target":brd,"base_ref":null,"content":content,"citations":[{"source_ref":pin,"start_line":1,"end_line":1}]})),
                     reply("submit_grounding_review",json!({"checked_sources":[src],"assessments":assessments,"findings":findings})),done()]);
@@ -3532,12 +3680,12 @@ async fn ordinary_chat_brd_separates_open_choices_from_unsupported_decisions() {
                 packet.authoring_sha256,
                 Some(workspace::hash(selected.as_bytes()))
             );
-            assert_eq!(packet.authoring_version, Some(17));
+            assert_eq!(packet.authoring_version, Some(18));
             let mut stale = packet.clone();
             stale.authoring_version = Some(2);
             assert!(stale.fingerprint().is_err());
             let policy = packet.policy();
-            assert!(policy.contains("Document Authoring Standard v17"));
+            assert!(policy.contains("Document Authoring Standard v18"));
             server.abort();
         }
     }
@@ -5530,6 +5678,7 @@ async fn native_review_has_one_status_per_unit_and_preserves_both_actions() {
     for protocol in [Protocol::Responses, Protocol::ChatCompletions] {
         let (_dir, w) = fixture();
         let old = grounding_args(&w, "Use a timeout of 9 days.\nDeploy to all sites.");
+        atomic_write(&w.path(old["citations"][0]["path"].as_str().unwrap()).unwrap(),b"Integer durations from 1 through 7 are valid. Pilot site selection is required for rollout.").unwrap();
         let path = old["path"].as_str().unwrap();
         let src = old["citations"][0]["path"].as_str().unwrap();
         let (url, q, requests, server) = server(vec![]).await;
@@ -5562,7 +5711,7 @@ async fn native_review_has_one_status_per_unit_and_preserves_both_actions() {
         let both = json!({"checked_sources":[1],"units":[
           {"unit_id":1,"status":"structural","reason":"Heading only.","evidence":[]},
           {"unit_id":2,"status":"revision_required","reason":{"rule":"evidence","rationale":"The duration exceeds the cited range.","correction":"Use an evidenced duration from 1 through 7."},"evidence":[{"source_id":1,"start_line":1,"end_line":1}]},
-          {"unit_id":3,"status":"decision_required","reason":{"rule":"authority","rationale":"The pilot boundary determines scope.","correction":"Confirm the pilot boundary before promising rollout."},"evidence":[]}
+          {"unit_id":3,"status":"decision_required","reason":{"rule":"authority","rationale":"The pilot boundary determines scope.","correction":"Confirm the pilot boundary before promising rollout."},"evidence":[{"source_id":1,"start_line":1,"end_line":1}]}
         ]});
         // Send raw argument strings through both transports. An object built
         // with json! cannot represent a duplicate member.
@@ -5637,6 +5786,8 @@ async fn native_review_has_one_status_per_unit_and_preserves_both_actions() {
             "unknown",
             "null",
             "foreign",
+            "unlocated",
+            "invented_request",
             "mixed",
         ] {
             let mut wire = both.clone();
@@ -5648,6 +5799,10 @@ async fn native_review_has_one_status_per_unit_and_preserves_both_actions() {
                 "structural" | "unknown" => wire["units"][1]["status"] = json!(mode),
                 "null" => wire["units"][1]["reason"] = Value::Null,
                 "foreign" => wire["checked_sources"] = json!([2]),
+                "unlocated" => wire["units"][2]["evidence"] = json!([]),
+                "invented_request" => {
+                    wire["units"][2]["reason"]["request_quote"] = json!("Launch worldwide")
+                }
                 "mixed" => {}
                 _ => unreachable!(),
             }
@@ -5668,6 +5823,13 @@ async fn native_review_has_one_status_per_unit_and_preserves_both_actions() {
             if mode == "mixed" {
                 assert_eq!(result["review"], "needs_clarification", "{result}");
                 assert_eq!(result["findings"].as_array().unwrap().len(), 2);
+                let anchor = &result["findings"][1]["scope_anchor"];
+                assert_eq!(anchor["path"], src);
+                assert_eq!(anchor["start_line"], 1);
+                assert_eq!(
+                    anchor["sha256"],
+                    workspace::hash(w.read(src).unwrap().as_bytes())
+                );
                 for (f, u) in result["findings"]
                     .as_array()
                     .unwrap()
@@ -5685,7 +5847,7 @@ async fn native_review_has_one_status_per_unit_and_preserves_both_actions() {
                 assert!(result.get("review").is_none());
             }
         }
-        assert_eq!(requests.lock().unwrap().len(), 7 + replies.len());
+        assert_eq!(requests.lock().unwrap().len(), 9 + replies.len());
         server.abort();
     }
 }

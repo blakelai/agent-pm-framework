@@ -133,7 +133,7 @@ pub(crate) fn recorded_design(records: &Records, d: &Document) -> Result<Vec<Doc
 pub(crate) fn pending_branches<'a>(
     r: &Records,
     parents: &'a [Document],
-    direct: &BTreeSet<String>,
+    registered_root: impl Fn(&Document) -> bool,
 ) -> Result<Vec<(&'a Document, BTreeSet<String>)>> {
     let mut by_path = BTreeMap::<String, BTreeSet<String>>::new();
     let mut selected = Vec::new();
@@ -146,7 +146,7 @@ pub(crate) fn pending_branches<'a>(
                 }
             }
         }
-        if roots.is_empty() && direct.contains(&doc.path) {
+        if roots.is_empty() && registered_root(doc) {
             roots.insert(doc.path.clone());
         }
         if !roots.is_empty() {

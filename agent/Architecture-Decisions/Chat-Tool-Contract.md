@@ -236,3 +236,9 @@ For a current reviewed claim, read may return up to six original_ranges with pat
 For a PBI, submit e.g. `metadata.estimates = [{"role":"QA","optimistic":0.5,"likely":1,"pessimistic":1.5}]`. Put `{{estimates}}` alone under the estimate heading. A revision omits the field to retain all rows, supplies the full replacement array to edit or removes the field and slot together. The editable view projects the slot after checking the stored table. An untouched legacy table can stay unchanged.
 
 Read the original declared estimate including its conditions, or read a reviewed PBI. Use `pm plan` or read People. The bounded `comparison_templates` list pairs currently selectable operands from recent reads. Copy the desired operation into a named calculation after checking its periods, scope and assumptions. When no matching pair appears, check both reads, the whole estimate scope and role. Leave unsupported demand unestimated. A missing template never means zero. Date labels and source quantities belong in the applicability statement when useful. Keep derived results in the generated rows.
+
+## Located decisions in document review
+
+The v18 review packet includes the latest explicit Chat instruction when available as `task_request`, plus public Question titles and hashes for `impact_only` paths. These are private review context, outside the numbered evidence inventory. Never forward the transcript, private clarification answers, Author methods or permissions. Neither field changes the task or authorizes a claim.
+
+For `decision_required`, include an eligible obligation locator in the unit's evidence or an exact `reason.request_quote`. The Author receives the checked location in `scope_anchor`. A missing or invented anchor fails the review contract. The Author uses the existing clarification interface only for a material unresolved choice, respects deferral and continues independent work. A proposed extension does not block the current scope.

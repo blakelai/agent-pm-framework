@@ -25,6 +25,32 @@ fn selected(ranges: &[[usize; 2]], line: usize) -> bool {
     ranges.iter().any(|[a, b]| (*a..=*b).contains(&line))
 }
 
+pub(super) fn decision_anchor(p: &Packet, m: &Value, id: usize, e: &Value) -> Option<Value> {
+    let i = e["source_id"].as_u64()?.checked_sub(1)? as usize;
+    let source = p.sources.get(i)?;
+    let a = e["start_line"].as_u64()? as usize;
+    let b = e["end_line"].as_u64()? as usize;
+    let (lo, hi) = (a.min(b), a.max(b));
+    let selected = p.eligible_ranges(i, m);
+    if !selected
+        .iter()
+        .any(|[start, end]| *start <= lo && hi <= *end)
+    {
+        return None;
+    }
+    let mut support = point(p, i, lo)?;
+    support.end_line = Some(hi);
+    support.quote = source
+        .content
+        .lines()
+        .skip(lo - 1)
+        .take(hi - lo + 1)
+        .collect::<Vec<_>>()
+        .join("\n");
+    qualifies(p, id, &support)
+        .then(|| json!({"path":source.path,"sha256":source.sha256,"start_line":lo,"end_line":hi}))
+}
+
 pub(super) fn inherited(p: &Packet, index: usize, ranges: &[[usize; 2]]) -> Value {
     let path = &p.sources[index].path;
     json!(
@@ -175,7 +201,7 @@ impl Fault {
 impl Observation {
     pub(crate) fn support_diagnostics(&self, w: &Workspace) -> Option<Vec<Value>> {
         let p = &self.packet;
-        if !matches!(p.authoring_version, Some(16 | STANDARD_VERSION)) {
+        if !matches!(p.authoring_version, Some(16 | 17 | STANDARD_VERSION)) {
             return None;
         }
         let err = parse_calls(p, &self.saved_calls().ok()?, self.wire_format).err()?;
