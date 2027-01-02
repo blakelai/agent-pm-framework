@@ -97,10 +97,17 @@ fn intervals(line: &str) -> Result<Intervals> {
         let before = &line[..start];
         let after = &line[end..];
         let operator = ['-', '–', '～', '~', '−'];
-        ensure!(
-            ![low.as_str(), high.as_str()]
+        // A zero-padded hyphen pair can be a short date. Explicit
+        // range operators retain the original digits and byte offsets.
+        let ambiguous_date = line[low.end()..high.start()].trim() == "-"
+            && [low.as_str(), high.as_str()]
                 .iter()
-                .any(|n| n.starts_with('0') && n.as_bytes().get(1).is_some_and(u8::is_ascii_digit))
+                .all(|n| n.len() <= 2 && n.bytes().all(|b| b.is_ascii_digit()))
+            && [low.as_str(), high.as_str()]
+                .iter()
+                .any(|n| n.len() == 2 && n.starts_with('0'));
+        ensure!(
+            !ambiguous_date
                 && !before.ends_with('.')
                 && !after
                     .strip_prefix('.')
@@ -905,6 +912,17 @@ mod tests {
             assert!(demand_spans(bad, &[[12., 18.]]).is_err());
         }
     }
+    #[test]
+    fn padded_quantities_retain_exact_historical_spans() {
+        let line = "開發 02–03、04–05 人日";
+        let spans = demand_spans(line, &[[2., 3.], [4., 5.]]).unwrap();
+        assert_eq!(spans, vec![[7, 14], [17, 24]]);
+        assert!(demand_spans(line, &[[2., 3.]]).is_err());
+        assert!(demand_spans(line, &[[2., 3.], [4., 6.]]).is_err());
+        assert!(intervals("開發人日 01-22").is_err());
+        assert!(intervals("開發人日 -02–03").is_err());
+    }
+
     #[test]
     fn demand_boundaries_distinguish_sentence_breaks_from_numeric_continuations() {
         for prefix in [

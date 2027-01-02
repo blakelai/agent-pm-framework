@@ -12,9 +12,33 @@ static ROW: LazyLock<Regex> = LazyLock::new(|| {
 });
 static ORDER: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"(?-u:\b)[OMP]\s*/\s*[OMP]\s*/\s*[OMP](?-u:\b)").unwrap());
-static UNIT: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"(?i)(?:單位|单位|units?)\s*[:：]\s*(?:人日|person[- ]days?\b|PD\b)").unwrap()
-});
+// A declaration constrains the entire selected block. Interpret only the
+// explicit field, never timing or other quantities in surrounding prose.
+fn check_units(block: &[&str], first: usize) -> Result<()> {
+    static DECLARATION: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"(?i)(?:單位|单位|\bunits?)\s*[*_]*\s*[:：]\s*[*_]*\s*").unwrap()
+    });
+    static PD: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"(?i)^(?:人日|person[- ]days?|PD)(?:$|[\s,，;；.。:：、）)*_])").unwrap()
+    });
+    for (offset, line) in block.iter().enumerate() {
+        let mut fields = DECLARATION.find_iter(line).peekable();
+        if offset == 0 {
+            ensure!(
+                fields.peek().is_some() && operands::person_days(line)?.len() == 1,
+                "Declare the O/M/P unit in person-days on line {first}"
+            );
+        }
+        for field in fields {
+            ensure!(
+                PD.is_match(&line[field.end()..]),
+                "Conflicting or unknown estimate unit on line {}. Select a block with consistent person-day declarations",
+                first + offset
+            );
+        }
+    }
+    Ok(())
+}
 
 pub(super) fn candidate(s: &str) -> bool {
     s.contains('/') && ROW.is_match(s)
@@ -52,11 +76,10 @@ pub(super) fn select(text: &str, line: usize) -> Result<Value> {
         definitions.next().is_none()
             && first < line
             && last - first < 64
-            && order.split_whitespace().collect::<String>() == "O/M/P"
-            && UNIT.is_match(lines[first - 1])
-            && operands::person_days(lines[first - 1])?.len() == 1,
+            && order.split_whitespace().collect::<String>() == "O/M/P",
         "Require one explicit O/M/P definition with person-day unit and at most 64 lines through the conditions"
     );
+    check_units(&lines[first - 1..], first)?;
     for n in [first, line] {
         let offset = lines[n - 1].as_ptr() as usize - text.as_ptr() as usize;
         ensure!(
@@ -127,4 +150,35 @@ fn requires_declared_units_order_and_unique_scope() {
     ] {
         assert!(select(&bad, 2).is_err(), "{bad}");
     }
+}
+
+#[test]
+fn explicit_units_govern_the_entire_declared_block() {
+    let select_with = |condition: &str| {
+        select(
+            &format!(
+                "單位：人日，以下 O/M/P 是估算\n{condition}\n- 驗證列印（測試）：0.5 / 1 / 1.5。"
+            ),
+            3,
+        )
+    };
+    for neutral in [
+        "單位：人日",
+        "Units: PD",
+        "僅供討論",
+        "開發後 8 小時開始驗證",
+    ] {
+        assert!(select_with(neutral).is_ok(), "{neutral}");
+    }
+    for conflict in [
+        "單位：小時",
+        "單位：人月",
+        "Units: hours",
+        "单位：万人日",
+        "單位：人日；單位：小時",
+        "**單位：**小時",
+    ] {
+        assert!(select_with(conflict).is_err(), "{conflict}");
+    }
+    assert!(select("Unit: PD, O/M/P\n- Verify (QA): 1 / 2 / 3\nUnits: weeks", 2).is_err());
 }
