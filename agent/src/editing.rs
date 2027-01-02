@@ -649,7 +649,23 @@ impl Edit {
         }
         editable(&path, m)?;
         w.path(&path)?;
-        let body = self.render_body()?;
+        let mut body = self.render_body()?;
+        // The native editor owns the explicit table cells. Serialize their
+        // proposed replacement once, before version comparison and preview.
+        let mut proposed = m.clone();
+        if m["type"] == "pbi" {
+            if m.get("estimates").is_some() {
+                let (_, before) = records::parse_project_note(
+                    self.original
+                        .as_deref()
+                        .context("Missing estimate predecessor")?,
+                )?;
+                planning::estimates::validate(m, &before)?;
+                proposed.as_object_mut().unwrap().remove("estimates");
+            }
+            planning::estimates::prepare(&mut proposed, &mut body, self.original.as_deref())?;
+        }
+        let m = &proposed;
         ensure!(
             body.trim_start().starts_with("# "),
             "Provide a document heading and actual content; no placeholder content is generated"

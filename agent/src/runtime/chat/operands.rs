@@ -22,13 +22,102 @@ pub(super) fn schema() -> Value {
         &["name", "operation"],
     )
 }
-pub(super) fn offer(w: &Workspace, p: &discovery::Pin, key: &str, result: &mut Value) {
-    match choices(w, &p.path, key, p.first, p.last) {
-        Ok(choices) if !choices.is_empty() => {
-            result["operands"] = json!(choices.into_iter().map(|o| o.row).collect::<Vec<_>>())
+pub(super) fn offer(
+    chat: &State,
+    w: &Workspace,
+    p: &discovery::Pin,
+    key: &str,
+    result: &mut Value,
+) {
+    let rows = match choices(w, &p.path, key, p.first, p.last) {
+        Ok(rows) if !rows.is_empty() => rows,
+        Ok(_) => return,
+        Err(e) => {
+            result["operand_issue"] = json!(e.to_string());
+            return;
         }
-        Err(e) => result["operand_issue"] = json!(e.to_string()),
-        _ => (),
+    };
+    let mut current = rows.into_iter().map(|s| s.row).collect::<Vec<_>>();
+    let size = current.len();
+    // Reconstruct a bounded projection from current reads. Only the chosen
+    // operands are expanded and pinned by submit, including the original scope.
+    let capacity = current.iter().any(|r| r["kind"] == "capacity");
+    let demand = current.iter().any(|r| r["kind"] != "capacity");
+    for (handle, other) in chat
+        .pins
+        .iter()
+        .filter(|(_, q)| {
+            q.path != p.path
+                && ((capacity
+                    && (q.path.starts_with("05_Backlog/")
+                        || q.path.starts_with("01_Sources/Assets/")))
+                    || (demand && q.path == crate::schedule::PEOPLE)
+                    || q.path.starts_with("09_Operations/"))
+        })
+        .take(24)
+    {
+        if authoring::pin(chat, w, handle).is_ok()
+            && let Ok(prior) = choices(w, &other.path, handle, other.first, other.last)
+        {
+            current.extend(prior.into_iter().map(|s| s.row));
+        }
+    }
+    let mut templates = vec![];
+    let mut seen = std::collections::BTreeSet::new();
+    for (i, c) in current
+        .iter()
+        .enumerate()
+        .filter(|(_, c)| c["kind"] == "capacity")
+    {
+        for (j, d) in current
+            .iter()
+            .enumerate()
+            .filter(|(_, d)| d["kind"] != "capacity")
+        {
+            if i >= size && j >= size || templates.len() >= 24 || !compatible(c, d) {
+                continue;
+            }
+            let operation = json!({"op":"compare","capacity_ref":c["operand_ref"],"demand_ref":d["operand_ref"]});
+            if seen.insert(operation.to_string()) {
+                templates.push(json!({"operation":operation,"role":c["role"],"periods":c["periods"],"unit":c["unit"],"demand_scope":d["scope"],"demand_line":d["line"]}));
+            }
+        }
+    }
+    result["comparison_guidance"] = if templates.is_empty() {
+        json!(
+            "Read original person-day demand or a reviewed PBI and use pm plan for current capacity. Match role and period. Missing demand is unknown."
+        )
+    } else {
+        json!(
+            "Scenario candidates only. Check the whole demand scope and conditions against the selected periods. Supply a unique name and copy operation. Do not add overlapping packages."
+        )
+    };
+    result["comparison_templates"] = json!(templates);
+    current.truncate(size);
+    result["operands"] = json!(current);
+}
+
+fn compatible(c: &Value, d: &Value) -> bool {
+    c["kind"] == "capacity"
+        && matches!(d["kind"].as_str(), Some("pert" | "intervals"))
+        && c["role"] == d["role"]
+        && c["unit"] == "person_days"
+        && d["unit"] == c["unit"]
+        && d.get("periods").is_none_or(|v| v == &c["periods"])
+}
+#[test]
+fn comparison_preserves_dimensions() {
+    let c = json!({"kind":"capacity","role":"dev","unit":"person_days","periods":[1]});
+    let mut d = json!({"kind":"pert","role":"dev","unit":"person_days"});
+    assert!(compatible(&c, &d));
+    for (k, v) in [
+        ("role", json!("qa")),
+        ("unit", json!("hours")),
+        ("periods", json!([2])),
+    ] {
+        d[k] = v;
+        assert!(!compatible(&c, &d));
+        d.as_object_mut().unwrap().remove(k);
     }
 }
 pub(super) fn selected(row: &Value) -> bool {
@@ -104,8 +193,8 @@ pub(super) fn expand(
             out["role"] = capacity["role"].clone();
             out["operation"]["periods"] = capacity["periods"].clone();
             ensure!(
-                row["role"] == capacity["role"],
-                "Capacity and demand roles must match"
+                compatible(&capacity, &row),
+                "Capacity and demand roles must match, with compatible periods and person-day units"
             );
             match row["kind"].as_str() {
                 Some("pert") => {

@@ -97,7 +97,7 @@ impl Packet {
 
     fn basis(&self, unit: &Unit, a: &Assessment, ranges: &[[f64; 2]], applies: bool) -> Basis {
         let visible;
-        let claim = if matches!(self.authoring_version, Some(15 | STANDARD_VERSION))
+        let claim = if matches!(self.authoring_version, Some(15 | 16 | STANDARD_VERSION))
             && unit.text.contains('[')
         {
             visible = visible_claim(&unit.text, |label| {
@@ -133,7 +133,7 @@ impl Packet {
         // conclusion. It cannot supply a person-day calculation.
         if matches!(
             self.authoring_version,
-            Some(10 | 11 | 12 | 13 | 14 | 15 | STANDARD_VERSION)
+            Some(10 | 11 | 12 | 13 | 14 | 15 | 16 | STANDARD_VERSION)
         ) && !applies
             && !units::has_measure(&unit.text)
             && a.evidence.iter().any(|e| {
@@ -222,7 +222,7 @@ impl Packet {
     ) -> Result<Option<Value>> {
         if !matches!(
             self.authoring_version,
-            Some(9 | 10 | 11 | 12 | 13 | 14 | 15 | STANDARD_VERSION)
+            Some(9 | 10 | 11 | 12 | 13 | 14 | 15 | 16 | STANDARD_VERSION)
         ) {
             return self.historical_units(allocation, a);
         }
@@ -236,14 +236,27 @@ impl Packet {
             .iter()
             .find(|u| u.id == a.unit_id)
             .context("Missing allocation unit")?;
-        let ranges = demand_ranges(self, &a.evidence);
         let mut grants = self.input_grants();
         grants.retain(|id, _| a.applies_decisions.contains(id));
         if matches!(
             self.authoring_version,
-            Some(12 | 13 | 14 | 15 | STANDARD_VERSION)
+            Some(12 | 13 | 14 | 15 | 16 | STANDARD_VERSION)
         ) {
             self.check_jurisdiction(&grants)?;
+            if self.authoring_version == Some(STANDARD_VERSION) {
+                // A literal invocation of the native PERT expression with
+                // a result is not a source row. Do not recover numbers from it.
+                static PERT: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+                    regex::Regex::new(r"(?i)\(O\+4[*×]?M\+P\)/6.*[0-9](?:人日|PD\b|person-days?)")
+                        .unwrap()
+                });
+                let compact = unit.text.split_whitespace().collect::<String>();
+                ensure!(
+                    !PERT.is_match(&compact),
+                    "Allocation unit {}: put derived PERT results in named {{{{calc:name}}}} slots. Select the original estimate operand_ref and cite its scope separately.",
+                    unit.id
+                );
+            }
             let meta = parse_note(&self.candidate)?.0;
             if let Some(proof) = calculations::generated(&meta, a.unit_id + 1) {
                 if !grants.is_empty() {
@@ -258,13 +271,26 @@ impl Packet {
                 // though no authored quantity inherits that proof.
                 if matches!(
                     self.authoring_version,
-                    Some(13 | 14 | 15 | STANDARD_VERSION)
+                    Some(13 | 14 | 15 | 16 | STANDARD_VERSION)
                 ) {
                     return Ok(None);
                 }
                 let mut result = proof.clone();
                 result["input_grants"] = json!(grants);
                 return Ok(Some(result));
+            }
+            if self.authoring_version == Some(STANDARD_VERSION) {
+                // Decision grants still bind the actual revision. Prose cannot
+                // create a calculation edge, even with a supported verdict.
+                if !grants.is_empty() {
+                    for path in [PEOPLE, PLANNING] {
+                        ensure!(
+                            self.sources.iter().any(|s| s.path == path),
+                            "Cite {PEOPLE} and {PLANNING} for the allocation grant"
+                        );
+                    }
+                }
+                return Ok(None);
             }
             // Settings prose can describe assumptions, dates, fractions and row
             // numbers. It cannot mint a day result. Never infer operand order.
@@ -283,12 +309,13 @@ impl Packet {
                 return Ok(None);
             }
         }
+        let ranges = demand_ranges(self, &a.evidence);
         let basis = self.basis(unit, a, &ranges, !grants.is_empty());
         // Bind the grant even if the author omitted every calculation input.
         // A qualitative choice grounded in the settings is also revision-bound.
         if matches!(
             self.authoring_version,
-            Some(10 | 11 | 12 | 13 | 14 | 15 | STANDARD_VERSION)
+            Some(10 | 11 | 12 | 13 | 14 | 15 | 16 | STANDARD_VERSION)
         ) || matches!(basis, Basis::Allocation | Basis::Comparison)
             || a.evidence
                 .iter()
@@ -302,7 +329,7 @@ impl Packet {
             Basis::Allocation | Basis::Comparison
                 if matches!(
                     self.authoring_version,
-                    Some(12 | 13 | 14 | 15 | STANDARD_VERSION)
+                    Some(12 | 13 | 14 | 15 | 16 | STANDARD_VERSION)
                 ) =>
             {
                 anyhow::bail!(
@@ -378,6 +405,9 @@ mod tests {
                 .contains("input revision")
         );
         let mut generic = packet.clone();
+        // Frozen receipts enforce the former prose-number rule. Current
+        // semantic assessments do not issue arithmetic proof for prose.
+        generic.authoring_version = Some(16);
         generic.sources[0].content = "---\nallocation_input_sha256: prior\n---\n".into();
         assert!(generic.input_grants().is_empty());
         // A generic business decision only supports its own operational

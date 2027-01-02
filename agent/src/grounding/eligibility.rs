@@ -175,7 +175,7 @@ impl Fault {
 impl Observation {
     pub(crate) fn support_diagnostics(&self, w: &Workspace) -> Option<Vec<Value>> {
         let p = &self.packet;
-        if p.authoring_version != Some(STANDARD_VERSION) {
+        if !matches!(p.authoring_version, Some(16 | STANDARD_VERSION)) {
             return None;
         }
         let err = parse_calls(p, &self.saved_calls().ok()?, self.wire_format).err()?;

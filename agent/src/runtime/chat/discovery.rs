@@ -235,8 +235,9 @@ pub(super) async fn read(w: &Workspace, s: &mut Session, a: &Value) -> Result<Va
             proof_base,
         },
     );
-    if let Some(pin) = s.state().pins.get(&handle) {
-        operands::offer(w, pin, &handle, &mut result);
+    let state = s.state();
+    if let Some(pin) = state.pins.get(&handle) {
+        operands::offer(state, w, pin, &handle, &mut result);
     }
     Ok(result)
 }

@@ -1011,7 +1011,7 @@ fn execution_pin_with(
         }
     }
     let mut body = d.body.clone();
-    let initial = effort(&body, false)?;
+    let initial = crate::planning::estimates::initial(&d.metadata, &body)?;
     if let Some(mut range) = estimate_range(&body, REMAINING)? {
         if !estimate_rows(&body[range.clone()], REMAINING)?.is_empty()
             || matches!(state.as_str(), "in_progress" | "blocked")
@@ -1094,7 +1094,7 @@ impl Estimate {
             }
             let table = crate::planning::estimate_range(&d.body, &["Role", "O", "M", "P"])?
                 .context("Missing estimate")?;
-            crate::planning::effort(&d.body, false)?;
+            crate::planning::estimates::initial(&d.metadata, &d.body)?;
             text += &format!(
                 "\n\n{}\n\n{}",
                 self.range_marker(path)?,

@@ -71,14 +71,14 @@ fn located(row: &Value) -> Result<()> {
 fn check_objection(packet: &Packet, row: &Value) -> Result<()> {
     if !matches!(
         packet.authoring_version,
-        Some(13 | 14 | 15 | STANDARD_VERSION)
+        Some(13 | 14 | 15 | 16 | STANDARD_VERSION)
     ) {
         return Ok(());
     }
     let id = row["unit_id"].as_u64().context("Missing scope unit")? as usize;
     let m = parse_note(&packet.candidate)?.0;
     let reason = &row["reason"];
-    let current = matches!(packet.authoring_version, Some(15 | STANDARD_VERSION));
+    let current = matches!(packet.authoring_version, Some(15 | 16 | STANDARD_VERSION));
     let binding = calculations::bindings(packet, &m)?;
     let anchor = binding.get(&id);
     let proof = if current {

@@ -1328,7 +1328,7 @@ fn inspect_record(
         findings.check(
             "ESTIMATE",
             &d.path,
-            crate::planning::validate_estimates(&d.body),
+            crate::planning::estimates::validate(m, &d.body),
         );
     }
     let pending = findings.check(

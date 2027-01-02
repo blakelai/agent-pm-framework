@@ -191,7 +191,7 @@ fn direct(
         for (i, line) in normalized.lines().enumerate().take(last).skip(first - 1) {
             let n = i + 1;
             let mut item = Selection::default();
-            if line.contains('|')
+            if (line.contains('|') || !package && material::candidate(line))
                 && let Ok(e) = estimate_at(&normalized, path, n, scoped.as_ref())
             {
                 if package && crate::claims::reviewed_estimate(w, path, &sha, n).is_err() {
@@ -204,6 +204,15 @@ fn direct(
                     a["pessimistic"].as_f64().unwrap(),
                 )?;
                 item.row = json!({"kind":"pert","role":e["role"],"line":n,"scope":e["scope"],"inputs":a,"value":expected});
+                if let Some(span) = material::span(&e) {
+                    if *span.start() < first || *span.end() > last {
+                        continue;
+                    }
+                    item.row["material"] = e["material"].clone();
+                    for at in span {
+                        item.pin(path, &text, at);
+                    }
+                }
             } else if !package
                 && let Ok((pairs, spans)) = intervals(line)
                 && !pairs.is_empty()
@@ -269,7 +278,7 @@ impl<'a> Demand<'a> {
 
 /// Identify dimensions independently of their position relative to a number.
 /// Never interpret a recognised incompatible unit as an omitted one.
-fn person_days(line: &str) -> Result<Vec<std::ops::Range<usize>>> {
+pub(super) fn person_days(line: &str) -> Result<Vec<std::ops::Range<usize>>> {
     static UNIT: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
         regex::Regex::new(concat!(
             r"(?i)(?P<pd>人[日天]|(?:pd|person[- ]?days?))",

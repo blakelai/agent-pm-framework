@@ -65,7 +65,7 @@ pub struct Question {
 fn sizing_check(packet: &grounding::Packet) -> Option<Value> {
     let (meta, body) = parse_note(&packet.candidate).ok()?;
     if meta["type"] == "pbi" && meta["delivery_status"] == "proposed" {
-        let table = match crate::planning::effort(&body, false) {
+        let table = match crate::planning::estimates::initial(&meta, &body) {
             Ok(_) => "readable",
             Err(e) if e.is::<crate::planning::MissingEstimate>() => "not_detected",
             Err(_) => "invalid",
@@ -105,7 +105,7 @@ fn sizing_check(packet: &grounding::Packet) -> Option<Value> {
         {
             return None;
         }
-        packages.push(json!({"affected_paths":[path,packet.path],"table_readable":crate::planning::effort(&b,false).is_ok()}));
+        packages.push(json!({"affected_paths":[path,packet.path],"table_readable":crate::planning::estimates::initial(&m,&b).is_ok()}));
     }
     if packages.len() != 2 || packages[0] == packages[1] {
         return None;

@@ -546,7 +546,7 @@ impl Workspace {
         }
         if m["type"] == "pbi" && !m["sprint"].is_null() {
             crate::planning::require_assignment(self, relative, &m, &body)?;
-            crate::planning::effort(&body, false).with_context(|| {
+            crate::planning::estimates::initial(&m, &body).with_context(|| {
                 format!("{}: check the original estimate before assignment", m["id"])
             })?;
         }

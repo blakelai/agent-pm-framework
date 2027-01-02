@@ -313,7 +313,7 @@ pub(crate) fn prepare(
     expected: Option<&str>,
     candidate: String,
 ) -> Result<String> {
-    let (mut meta, body) = parse_note(&candidate)?;
+    let (mut meta, mut body) = parse_note(&candidate)?;
     let kind = meta["type"].as_str().unwrap_or_default();
     if !versioned(kind) {
         return Ok(candidate);
@@ -344,9 +344,11 @@ pub(crate) fn prepare(
             .context("Expected draft metadata")?
             .remove(key);
     }
+    let predecessor = expected.map(|_| w.read(path)).transpose()?;
+    crate::planning::estimates::prepare(&mut meta, &mut body, predecessor.as_deref())?;
     let floor = crate::claims::design_version(w, path, &meta, &body)?;
     let version = if let Some(digest) = expected {
-        let old = w.read(path)?;
+        let old = predecessor.context("Missing predecessor")?;
         ensure!(
             hash(old.as_bytes()) == digest,
             "Document changed; refresh and reconcile before writing"

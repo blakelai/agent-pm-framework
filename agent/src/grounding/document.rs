@@ -64,7 +64,16 @@ fn v2() -> &'static Frozen {
     &V2
 }
 
-pub(crate) const STANDARD_VERSION: u8 = 16;
+pub(crate) const STANDARD_VERSION: u8 = 17;
+fn v16() -> &'static Frozen {
+    static V16: std::sync::LazyLock<Frozen> = std::sync::LazyLock::new(|| Frozen {
+        standard: include_str!("../../resources/prompts/reviewer/document-standard-v16.md").into(),
+        reviewer: include_str!("../../resources/prompts/reviewer/document-v16.md").into(),
+        schema: findings::current_schema(spec()),
+        ..v15().clone()
+    });
+    &V16
+}
 fn v15() -> &'static Frozen {
     static V15: std::sync::LazyLock<Frozen> = std::sync::LazyLock::new(|| Frozen {
         standard: include_str!("../../resources/prompts/reviewer/document-standard-v15.md").into(),
@@ -171,6 +180,9 @@ pub(crate) fn reusable_policy(version: u8, digest: &str, meta: &Value) -> bool {
     }
     // v11 changes how a verdict is submitted. Verified v10 support
     // remains valid under its original rule set, including for plans.
+    if version == 16 {
+        return hash(standard(&v16().standard, meta).as_bytes()) == digest;
+    }
     if version == 15 {
         return hash(standard(&v15().standard, meta).as_bytes()) == digest;
     }
@@ -247,6 +259,8 @@ impl Packet {
             self.authoring_version,
             self.authoring_sha256.is_some(),
         ) {
+            (Contract::DocumentV3, Some(16), _) => Some(v16()),
+
             (Contract::DocumentV3, Some(15), _) => Some(v15()),
             (Contract::DocumentV3, Some(14), _) => Some(v14()),
             (Contract::DocumentV3, Some(13), _) => Some(v13()),
@@ -302,7 +316,7 @@ pub(super) fn policy(packet: &Packet) -> String {
         );
     }
     let frozen = packet.frozen_standard();
-    if let Some(12..=15) = packet.authoring_version {
+    if let Some(12..=16) = packet.authoring_version {
         let frozen = frozen.expect("versioned document review");
         return format!("{}\n{}\n", standard(&frozen.standard, &m), frozen.reviewer);
     }

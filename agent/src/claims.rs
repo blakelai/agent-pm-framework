@@ -812,6 +812,7 @@ pub(crate) fn eligible(p: &Packet, unit: usize, e: &Support) -> bool {
                 | 13
                 | 14
                 | 15
+                | 16
                 | crate::grounding::STANDARD_VERSION
         )
     ) {

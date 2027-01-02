@@ -230,3 +230,9 @@ The user owns scope through instructions and steering. The model may reorder wor
 ### Navigating review evidence
 
 For a current reviewed claim, read may return up to six original_ranges with paths, digests and inclusive lines. These are navigation hints from public proof, never new pins. Read the original before selecting a range. An existing evidence_ref is still limited to eligible lineage and unit scope. Review failures distinguish a background citation from a misplaced Reviewer locator. Correct the assertion or select appropriate original evidence explicitly. No selection automatically refreshes a stale citation.
+
+### Structured estimate and scenario edits
+
+For a PBI, submit e.g. `metadata.estimates = [{"role":"QA","optimistic":0.5,"likely":1,"pessimistic":1.5}]`. Put `{{estimates}}` alone under the estimate heading. A revision omits the field to retain all rows, supplies the full replacement array to edit or removes the field and slot together. The editable view projects the slot after checking the stored table. An untouched legacy table can stay unchanged.
+
+Read the original declared estimate including its conditions, or read a reviewed PBI. Use `pm plan` or read People. The bounded `comparison_templates` list pairs currently selectable operands from recent reads. Copy the desired operation into a named calculation after checking its periods, scope and assumptions. When no matching pair appears, check both reads, the whole estimate scope and role. Leave unsupported demand unestimated. A missing template never means zero. Date labels and source quantities belong in the applicability statement when useful. Keep derived results in the generated rows.

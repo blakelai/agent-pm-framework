@@ -1,6 +1,7 @@
 //! A named expression occupies a whole line. Its preceding authored unit
 //! owns applicability. Neither a citation nor a computed total assigns work.
 use super::*;
+mod material;
 pub(crate) mod operands;
 use crate::schedule::{PEOPLE, PLANNING};
 const PROJECT: &str = "00_Governance/Project.md";
@@ -97,7 +98,10 @@ fn intervals(line: &str) -> Result<Intervals> {
         let after = &line[end..];
         let operator = ['-', '–', '～', '~', '−'];
         ensure!(
-            !before.ends_with('.')
+            ![low.as_str(), high.as_str()]
+                .iter()
+                .any(|n| n.starts_with('0') && n.as_bytes().get(1).is_some_and(u8::is_ascii_digit))
+                && !before.ends_with('.')
                 && !after
                     .strip_prefix('.')
                     .is_some_and(|s| s.starts_with(|c: char| c.is_ascii_digit()))
@@ -128,15 +132,42 @@ fn demand_spans(line: &str, expected: &[[f64; 2]]) -> Result<Vec<[usize; 2]>> {
     );
     Ok(spans)
 }
-/// An applicability premise can be discussed or disputed. It is never
-/// another output channel. Numeric premises belong in independent units.
-fn check_premise(d: &Definition, line: &str) -> Result<()> {
+/// Narrative numbers never become operands. Only a direct restatement of
+/// a named output has a deterministic target. Broader claims need review.
+fn check_premise(d: &Definition, line: &str, proof: &Value) -> Result<()> {
     ensure!(
-        line.contains(&d.role) && !line.replace(&d.role, "").chars().any(char::is_numeric),
-        "calculations.{}: expected a qualitative applicability statement naming role {} before the slot, received {line:?}. Leave quantities to the generated row and cite input values separately.",
+        line.contains(&d.role),
+        "calculations.{}: name role {} in the preceding applicability statement",
         d.name,
         d.role
     );
+    static OUTPUT: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(r"(?:(balance_at_low|balance_at_high|capacity|expected)\s*[:：=]|(低界短缺|高界短缺|低界餘裕|高界餘裕)\s*[:：=]?)\s*([+−-]?[0-9]+(?:\.[0-9]+)?)").unwrap()
+    });
+    for label in OUTPUT.captures_iter(line) {
+        let key = label.get(1).or_else(|| label.get(2)).unwrap().as_str();
+        let field = match key {
+            "低界短缺" | "低界餘裕" => "balance_at_low",
+            "高界短缺" | "高界餘裕" => "balance_at_high",
+            _ => key,
+        };
+        if let Some(expected) = proof[field]
+            .as_f64()
+            .or_else(|| proof["comparison"][field].as_f64())
+        {
+            let amount = label[3].replace('−', "-").parse::<f64>()?;
+            let signed = if key.ends_with("短缺") {
+                -amount
+            } else {
+                amount
+            };
+            ensure!(
+                signed == expected,
+                "calculations.{}: {field} is {expected}, received {signed}. Use the generated row.",
+                d.name
+            );
+        }
+    }
     Ok(())
 }
 fn description(s: &str) -> bool {
@@ -176,6 +207,15 @@ fn estimate_at(
     if path.starts_with("05_Backlog/") {
         let (m, body) = parse_note(text)?;
         ensure!(m["type"] == "pbi", "Expected PBI estimate");
+        if m.get("estimates").is_some() {
+            let index = start
+                .checked_sub(text.len() - body.len())
+                .context("Select a whole-PBI estimate row")?;
+            let r = crate::planning::estimates::selected(&m, &body, index)?;
+            return Ok(
+                json!({"scope":format!("Whole PBI {}",tools::string(&m,"id")?),"role":r.role,"operation":{"op":"pert","optimistic":r.optimistic,"likely":r.likely,"pessimistic":r.pessimistic}}),
+            );
+        }
         let table = crate::planning::estimate_range(&body, &["Role", "O", "M", "P"])?
             .context("No native estimate. Leave this scope unestimated.")?;
         let offset = text.len() - body.len();
@@ -186,11 +226,8 @@ fn estimate_at(
         crate::planning::effort(&body, false)?;
         scope = format!("Whole PBI {}", tools::string(&m, "id")?);
         cells.insert(0, &scope);
-    } else {
-        ensure!(
-            scoped.is_some_and(|rows| rows.contains(&start)),
-            "Select a data row in a Scope | Role | O | M | P person-day estimate table"
-        );
+    } else if !scoped.is_some_and(|rows| rows.contains(&start)) {
+        return material::select(text, line);
     }
     ensure!(
         cells.len() == 5 && description(cells[0]) && description(cells[1]),
@@ -211,7 +248,8 @@ pub(crate) fn define(w: &Workspace, d: &mut Value) -> Result<()> {
     let path = tools::string(d, "source")?;
     let line = d["line"].as_u64().context("Supply a physical line")? as usize;
     if d["operation"]["op"] == "pert" {
-        let exact = estimate(&w.read(path)?, path, line)?;
+        let mut exact = estimate(&w.read(path)?, path, line)?;
+        exact.as_object_mut().unwrap().remove("material");
         ensure!(
             d.get("role").is_none_or(|r| r == &exact["role"]),
             "PERT role comes from the row: {}",
@@ -284,6 +322,7 @@ fn evaluate(w: &Workspace, m: &Value, d: &Definition) -> Result<(Value, String)>
             pessimistic: p,
         } => {
             let actual = estimate(&text, &d.source, d.line)?;
+            material::bind(m, d, &actual, &mut proof)?;
             ensure!(
                 actual["role"] == d.role && actual["scope"] == d.scope,
                 "No matching estimate for {} / {}. Leave unestimated and reference the package for sequencing only.",
@@ -384,6 +423,7 @@ fn evaluate(w: &Workspace, m: &Value, d: &Definition) -> Result<(Value, String)>
                 );
                 if let Some(quoted) = pricing {
                     let actual = estimate(&text, &d.source, d.line)?;
+                    material::bind(m, d, &actual, &mut proof)?;
                     ensure!(
                         &actual == quoted && actual["role"] == d.role,
                         "Selected estimate scope or role changed"
@@ -456,7 +496,7 @@ fn compile(w: &Workspace, m: &Value, body: &str, author: bool) -> Result<(Value,
         let (_, premise) = unit_lines(&rendered)
             .nth(*id - 2)
             .context("Missing calculation scope")?;
-        check_premise(&d, premise)?;
+        check_premise(&d, premise, &p)?;
         p["unit_id"] = json!(id);
         p["rendered"] = json!(text);
         if author {
@@ -528,6 +568,9 @@ pub(crate) fn audit(w: &Workspace, m: &Value, body: &str) -> Result<()> {
 }
 pub(super) fn input_line(proof: &Value, path: &str, line: usize, all_rows: bool) -> bool {
     let def = &proof["definition"];
+    if def["source"] == path && material::span(proof).is_some_and(|s| s.contains(&line)) {
+        return true;
+    }
     if def["source"] == path && (!all_rows || path != PEOPLE || def["line"] == line) {
         return def["line"] == line;
     }
@@ -553,11 +596,11 @@ pub(super) struct Anchor {
     output_unit: usize,
 }
 /// Resolve the compiler's slot grammar once for both wire and verdict checks.
-/// The author supplies a qualitative premise followed by one reserved slot.
+/// The author supplies an applicability premise followed by one reserved slot.
 /// Only verified slot locations create anchors. Background values never do.
 pub(super) fn bindings(packet: &Packet, m: &Value) -> Result<BTreeMap<usize, Anchor>> {
     let mut map = BTreeMap::new();
-    if !matches!(packet.authoring_version, Some(15 | STANDARD_VERSION)) {
+    if !matches!(packet.authoring_version, Some(15 | 16 | STANDARD_VERSION)) {
         return Ok(map);
     }
     for (name, proof) in m["calculation_proofs"].as_object().into_iter().flatten() {
@@ -636,7 +679,7 @@ pub(super) fn complete(packet: &Packet, review: &mut Review) -> Result<()> {
                 .iter()
                 .find(|a| a.unit_id == id - 1)
                 .context("Missing calculation scope assessment")?;
-            let current = packet.authoring_version == Some(STANDARD_VERSION);
+            let current = matches!(packet.authoring_version, Some(16 | STANDARD_VERSION));
             let required = current
                 .then(|| eligibility::required_input(packet, &m, a.unit_id, def))
                 .flatten();
@@ -660,7 +703,7 @@ pub(super) fn complete(packet: &Packet, review: &mut Review) -> Result<()> {
                                     || crate::claims::eligible(packet, a.unit_id, e))))
                 });
             if !supported
-                && packet.authoring_version == Some(STANDARD_VERSION)
+                && matches!(packet.authoring_version, Some(16 | STANDARD_VERSION))
                 && a.classification == Classification::Supported
             {
                 return Err(eligibility::Fault::new(a, true, required).into());
@@ -696,6 +739,31 @@ mod tests {
         crate::workspace::atomic_write(&w.path(&path).unwrap(), text.as_bytes()).unwrap();
         let m = json!({"type":"delivery_plan","evidence_ranges":[{"path":path,"sha256":sha,"start_line":1,"end_line":2}]});
         (d, w, m, path)
+    }
+    #[test]
+    fn material_pert_needs_definition_and_conditions_on_read_and_submit() -> Result<()> {
+        let text = "# Meeting\n\n單位：人日，以下 O/M/P 是團隊條件估算。\n\n- 開發與單元測試（開發）：1 / 2 / 3。\n- 驗證列印（測試）：0.5 / 1 / 1.5。\n每包不能切半。";
+        let (_dir, w, mut m, path) = source(text);
+        assert!(operands::choices(&w, &path, "Rpart", 5, 6)?.is_empty());
+        let offers = operands::choices(&w, &path, "Rall", 1, 7)?;
+        assert_eq!(offers.len(), 2);
+        assert_eq!(offers[1].row["value"], 1.);
+        let mut def = json!({"name":"verify","source":path,"line":6,"operation":{"op":"pert"}});
+        define(&w, &mut def)?;
+        m["calculations"] = json!([def]);
+        let body = "G3 測試 01-22\n{{calc:verify}}";
+        m["evidence_ranges"][0]["end_line"] = json!(6);
+        assert!(render(&w, &mut m.clone(), body).is_err());
+        m["evidence_ranges"][0]["end_line"] = json!(7);
+        let saved = render(&w, &mut m, body)?;
+        assert_eq!(
+            m["calculation_proofs"]["verify"]["material"]["definition_line"],
+            3
+        );
+        audit(&w, &m, &saved)?;
+        crate::workspace::atomic_write(&w.path(&path)?, text.replace("切半", "延期").as_bytes())?;
+        assert!(audit(&w, &m, &saved).is_err());
+        Ok(())
     }
     #[test]
     fn subset_has_its_own_estimate_or_stays_unknown() -> Result<()> {
@@ -787,12 +855,13 @@ mod tests {
             "需求與容量",
             "容量與需求",
             "2 人，五項",
+            "G3 2027-01-22 ３月 01-22 01/22",
         ] {
             let mut data = m.clone();
             let body = render(
                 &w,
                 &mut data,
-                &format!("{scope}\n僅供開發試算\n{{{{calc:dev}}}}"),
+                &format!("{scope}\n僅供開發試算 {scope}\n{{{{calc:dev}}}}"),
             )?;
             assert!(body.contains("+24.58") && body.contains("-8.42"));
             audit(&w, &data, &body)?;
@@ -831,6 +900,7 @@ mod tests {
             assert!(demand_spans(&s, &[[12., 18.]]).is_err());
             assert!(demand_spans(&s, &[[12., 18.], [12., 18.]]).is_err());
         }
+        assert!(intervals("開發人日 01-22").is_err());
         for bad in ["12-18-20", "-12-18", "12-18 12-18", "12-19"] {
             assert!(demand_spans(bad, &[[12., 18.]]).is_err());
         }

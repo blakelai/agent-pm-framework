@@ -458,7 +458,11 @@ impl Execution<'_> {
                     && let Ok(data) =
                         discovery::read(w, self.s, &json!({"target":crate::schedule::PEOPLE})).await
                 {
-                    result["operands"] = data["operands"].clone();
+                    for field in ["operands", "comparison_templates", "comparison_guidance"] {
+                        if let Some(v) = data.get(field) {
+                            result[field] = v.clone();
+                        }
+                    }
                     if let Some(issue) = data.get("operand_issue") {
                         result["operand_issue"] = issue.clone()
                     }

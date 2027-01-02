@@ -8,6 +8,7 @@ use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 use crate::locale::Catalog;
+pub(crate) mod estimates;
 
 const REPORT: &str = "06_Delivery/Plan-Report.md";
 #[derive(Debug)]
@@ -884,7 +885,7 @@ fn calculate_from(
             ensure!(periods.contains_key(&s), "Invalid Sprint: {id}");
         }
         let estimates = (|| -> Result<_> {
-            let initial = effort(&d.body, false)?;
+            let initial = estimates::initial(&d.metadata, &d.body)?;
             let remaining = if matches!(state, "in_progress" | "blocked") {
                 effort(&d.body, true)?
             } else {

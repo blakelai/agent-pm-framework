@@ -42,7 +42,9 @@ fn applies(field: &str, kind: &str) -> bool {
     match field {
         "context" => kind == "glossary",
         "requirement_kind" => kind == "requirement",
-        "work_type" | "satisfies" | "depends_on" | "origins" | "ac_requirements" => kind == "pbi",
+        "estimates" | "work_type" | "satisfies" | "depends_on" | "origins" | "ac_requirements" => {
+            kind == "pbi"
+        }
         "covers_ac" => kind == "testcase",
         "items"
         | "calculations"
@@ -94,6 +96,11 @@ fn fields() -> Value {
         ],
     );
     let mut v = json!({"type":{"enum":KINDS},"title":text(),"context":text(),"requirement_kind":{"enum":["FR","NFR"]},"work_type":{"enum":["feature","enabler","bug","spike","migration"]},"covers_ac":list(ac.clone()),"ac_requirements":list(ac),"advisory_only":{"type":"boolean"},"planning_refs":list(planning),"calculations":list(json!({"anyOf":[operands::schema(),calculation()]})),"owner":text(),"due_date":text(),"capacity_observation":observation(),"capacity_source":reference(),"capacity_question":reference(),"forecast_input":text(),"work_packages":list(package)});
+    let amount = json!({"type":"number","minimum":0});
+    v["estimates"] = list(object(
+        json!({"role":text(),"optimistic":amount,"likely":amount,"pessimistic":amount}),
+        &["role", "optimistic", "likely", "pessimistic"],
+    ));
     for key in RELATIONS {
         v[*key] = list(reference());
     }
@@ -241,6 +248,9 @@ pub(super) fn resolve(
     value: &Value,
 ) -> Result<Value> {
     let w = catalog.workspace;
+    if key == "estimates" {
+        return Ok(value.clone());
+    }
     let get = |v: &Value| pin(chat, w, v.as_str().context("Expected source_ref")?);
     if matches!(key, "capacity_source" | "capacity_question") {
         return Ok(json!(get(value)?.path));
@@ -320,6 +330,7 @@ pub(super) fn compile(
     let patch = wire["metadata"]
         .as_object()
         .context("metadata object required")?;
+    let mut legacy_table = None;
     let mut meta = if let Some(expected) = base {
         let text = w.read(path)?;
         ensure!(
@@ -327,6 +338,12 @@ pub(super) fn compile(
             "Edit base changed. Read again."
         );
         let (mut m, prior_body) = parse_note(&text)?;
+        if m["type"] == "pbi" && m.get("estimates").is_none() {
+            legacy_table = crate::planning::estimates::original_table(&prior_body)
+                .ok()
+                .flatten()
+                .map(str::to_owned);
+        }
         if m.get("calculations").is_some()
             && !patch.contains_key("calculations")
             && !wire["metadata"]["remove"]
@@ -428,7 +445,21 @@ pub(super) fn compile(
             meta["forecast_version"] = json!(1);
         }
     }
-    Ok((meta, links::render(w, chat, path, body)?))
+    let body = links::render(w, chat, path, body)?;
+    let body = if kind == "pbi" {
+        if meta.get("estimates").is_none()
+            && let Some(raw) = crate::planning::estimates::original_table(&body)?
+        {
+            ensure!(
+                legacy_table.as_deref() == Some(raw),
+                "For new or changed PBI estimates send metadata.estimates and put {{{{estimates}}}} under ## Estimates"
+            );
+        }
+        crate::planning::estimates::render(&meta, &body)?
+    } else {
+        body
+    };
+    Ok((meta, body))
 }
 
 // Never issue an implicit read of another document. Omit a relation from the
@@ -441,6 +472,9 @@ fn project(
     value: &Value,
 ) -> Option<Value> {
     let w = catalog.workspace;
+    if key == "estimates" {
+        return Some(value.clone());
+    }
     let handle = |target: &str, at: Option<u64>, digest: Option<&str>| {
         let locator = if key == "contexts" {
             format!("02_Domain/{target}/CONTEXT.md")
@@ -541,6 +575,13 @@ pub(super) fn inspect(
             }
         }
     }
+    let body = match crate::planning::estimates::editable(&m, &body) {
+        Ok(v) => v,
+        Err(e) => {
+            result["estimate_issue"] = json!(e.to_string());
+            return;
+        }
+    };
     let mut lines = body
         .trim_matches('\n')
         .lines()
@@ -653,6 +694,42 @@ mod tests {
         Ok(())
     }
 
+    #[test]
+    fn typed_estimate_patch_keeps_only_the_checked_projection() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let w = Workspace::at(dir.path().to_path_buf());
+        crate::workspace::atomic_write(
+            &w.path("00_Governance/Settings.md")?,
+            b"---\nagent_language: en\ndocument_language: en\n---\n",
+        )?;
+        let chat = State::default();
+        let catalog = discovery::Catalog::new(&w);
+        let path = "05_Backlog/PBI-1.md";
+        let mut input = json!({"target":path,"base_ref":null,"citations":[],"metadata":{"type":"pbi","title":"First","work_type":"feature","estimates":[{"role":"dev","optimistic":1,"likely":2,"pessimistic":3}]},"content":"# First\n## Estimates\n{{estimates}}"});
+        let schema = chat
+            .specs()
+            .into_iter()
+            .find(|s| s.name == "write_draft")
+            .unwrap()
+            .parameters;
+        tools::validate_arguments(&schema, &input)?;
+        let (mut m, body) = compile(&chat, &catalog, path, &input, None)?;
+        assert!(body.contains("| dev | 1 | 2 | 3 |"));
+        m["version"] = json!(1);
+        let text = crate::workspace::note(m.clone(), &body)?;
+        crate::workspace::atomic_write(&w.path(path)?, text.as_bytes())?;
+        let mut view = json!({"range":{"start_line":1}});
+        inspect(&chat, &catalog, &text, &mut view);
+        assert_eq!(view["editable_content"], input["content"]);
+        assert_eq!(view["editable_metadata"]["estimates"], m["estimates"]);
+        input["metadata"] = json!({});
+        let (same, result) = compile(&chat, &catalog, path, &input, Some(&hash(text.as_bytes())))?;
+        assert_eq!(same["estimates"], m["estimates"]);
+        assert_eq!(result, body);
+        input["content"] = json!(body);
+        assert!(compile(&chat, &catalog, path, &input, Some(&hash(text.as_bytes()))).is_err());
+        Ok(())
+    }
     #[test]
     fn large_parent_replacement_and_projection_use_fresh_invocation_snapshots() -> Result<()> {
         use discovery::Catalog;
