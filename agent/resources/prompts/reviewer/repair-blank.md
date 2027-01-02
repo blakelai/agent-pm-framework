@@ -1,1 +1,1 @@
-Empty or oversized evidence (blank only) at [unit,source,start,end] {rows:?}. Use the printed physical coordinates. Recheck each claim and report any real evidence gap.
+Blank or oversized evidence at [unit,source,start,end] {rows:?}. Recheck the printed physical coordinates and report any real evidence gap.

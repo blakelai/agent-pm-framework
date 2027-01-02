@@ -194,6 +194,93 @@ fn expected_line(w: &Workspace, id: &str, days: f64) -> Result<String> {
     })
 }
 
+// A closed answer grammar. Require a unit and consume the whole input.
+// Unstructured replies (including bare numbers) cannot assign a meaning to days.
+fn expected_answer(raw: &str) -> Option<f64> {
+    if let Some(n) = raw.strip_prefix("/expected-days ") {
+        return n.parse().ok();
+    }
+    let mut parts = raw.split(", ");
+    let value = parts.next()?.strip_suffix(" expected days")?;
+    match (parts.next(), parts.next()) {
+        (None | Some("QA unknown" | "range unknown" | "QA and range unknown"), None) => {
+            value.parse().ok()
+        }
+        _ => None,
+    }
+}
+
+impl Session {
+    // One operator statement about a pinned package. It does not authorize
+    // editing a forecast or constructing the sibling/range estimate basis.
+    pub(in crate::runtime) fn stage_expected_only(
+        &mut self,
+        w: &Workspace,
+        question: &str,
+        answer: &Value,
+        decision: &Value,
+        remainder: Option<&str>,
+    ) -> Result<()> {
+        let path = answer["affected"][0].as_str().context("Missing PBI path")?;
+        let target = records::read(w, path)?;
+        let id = target.id.as_deref().context("Missing PBI ID")?;
+        ensure!(
+            target.kind == "pbi"
+                && target.hash == answer["target_hash"]
+                && path.starts_with("05_Backlog/"),
+            "Ask about one exact current PBI"
+        );
+        let scope = tools::string(decision, "scope")?;
+        ensure!(
+            [path, id, target.title.as_str()].contains(&scope),
+            "Use the exact PBI ID, path or title as estimate scope"
+        );
+        let days = decision["expected_days"]
+            .as_f64()
+            .context("Supply expected_days")?;
+        ensure!(days.is_finite() && days > 0., "Expected positive effort");
+        // Closed input forms only. Never extract a number from unconstrained prose.
+        let raw = tools::string(answer, "answer")?;
+        ensure!(
+            expected_answer(raw) == Some(days) && answer["selection"].is_null(),
+            "Confirm only the expected person-days with /expected-days NUMBER"
+        );
+        ensure!(
+            decision["conclusion"] == format!("{days} expected days only")
+                || decision["conclusion"] == raw,
+            "Use the exact answer or 'NUMBER expected days only'"
+        );
+        // A target pin identifies the document only. Retain the exact question,
+        // including any exclusions. Never manufacture a whole-package assertion.
+        let asked = tools::string(answer, "question")?;
+        ensure!(
+            !asked.contains("<!--") && !asked.chars().any(char::is_control),
+            "Use a plain single-line question"
+        );
+        // Publish the typed quantity and any validated exclusions, not the
+        // private input (which may contain an operator command).
+        let mut line = format!("{id} — {asked} — {days} expected days only");
+        if let Some((_, unknown)) = raw.split_once(", ") {
+            line.push_str(" — ");
+            line.push_str(unknown);
+        }
+        if let Some(scope) = remainder {
+            self.stage_partial(w, question, &line, scope)?;
+        } else {
+            ensure!(
+                self.stage_decision(w, question, &line)?,
+                "Missing estimate reply"
+            );
+        }
+        self.phase
+            .replies
+            .get_mut(question)
+            .unwrap()
+            .expected_target = Some((path.into(), target.hash));
+        Ok(())
+    }
+}
+
 // This is a second operator publication, not a rewrite of the first decision.
 // A prose-only resolution advances the question but contributes no effort.
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -293,26 +380,15 @@ impl Session {
         // belongs to this staged pair. A copied pending_decisions row isn't enough.
         if plan.hash != e.pins[&e.plan] {
             let reviewed = self
-                .draft_reviews
-                .iter()
-                .find(|r| {
-                    let packet = &r.packet;
-                    packet.path == plan.path
-                        && packet.candidate_sha256 == plan.hash
-                        && packet
-                            .partial_line
-                            .as_ref()
-                            .is_some_and(|(p, _, line)| p == asset && *line == e.line)
-                        && r.review
-                            .as_ref()
-                            .is_some_and(|v| matches!(v.decision, grounding::Decision::Supported))
+                .committed_risk_review(w, &plan.path, &e.pins[&plan.path], &plan.hash)?
+                .filter(|r| {
+                    r.packet
+                        .partial_line
+                        .as_ref()
+                        .is_some_and(|(p, _, line)| p == asset && *line == e.line)
                 })
                 .context("Changed split estimate plan")?;
             for (path, sha) in reviewed.packet.pins() {
-                ensure!(
-                    crate::sources::citation_digest(w, path)? == *sha,
-                    "Changed split estimate source"
-                );
                 pins.insert(path.clone(), sha.clone());
             }
         }
@@ -538,6 +614,39 @@ impl Session {
         )
     }
 
+    // The latest completed write must own this exact transition. A supported
+    // preview, an earlier identical packet or a copied plan cannot establish it.
+    fn committed_risk_review(
+        &self,
+        w: &Workspace,
+        path: &str,
+        before: &str,
+        after: &str,
+    ) -> Result<Option<&grounding::Observation>> {
+        let store = Store::read_only(&w.path(".pm-agent/runtime.sqlite3")?)?;
+        for call in store.calls(&self.id)?.iter().rev() {
+            let Some(save) = draft_history::DraftSave::completed(call)? else {
+                continue;
+            };
+            if save.args["path"] != path {
+                continue;
+            }
+            if !estimate_command(&save.args)
+                || save.args["expected_hash"] != before
+                || save.result["sha256"] != after
+                || !save.confirmed_preview()
+            {
+                return Ok(None);
+            }
+            return Ok(save.review(self)?.filter(|r| {
+                r.execution_id.as_deref() == Some(&save.execution_id)
+                    && r.packet.partial_line.is_some()
+                    && adoption::current_pins(w, r)
+            }));
+        }
+        Ok(None)
+    }
+
     /// Observe a committed risk addendum against its published basis.
     /// No preview is generated and no current file is used as its predecessor.
     pub(crate) fn confirmed_estimate_revision(
@@ -548,38 +657,28 @@ impl Session {
         after: &str,
         packet: &str,
     ) -> bool {
-        self.draft_reviews.iter().any(|r| {
-            let p = &r.packet;
-            let Some((asset, _, line)) = &p.partial_line else {
-                return false;
-            };
-            p.path == path
-                && r.state == "completed"
-                && r.outcome == Some(grounding::ReviewOutcome::Supported)
-                && r.packet_sha256 == packet
-                && p.fingerprint().is_ok_and(|h| h == packet)
-                && r.candidate_sha256 == after
-                && p.candidate_sha256 == after
-                && p.pins().all(|(path, sha)| {
-                    crate::sources::citation_digest(w, path).is_ok_and(|current| &current == sha)
+        let Ok(Some(r)) = self.committed_risk_review(w, path, before, after) else {
+            return false;
+        };
+        let Some((asset, _, line)) = &r.packet.partial_line else {
+            return false;
+        };
+        r.packet_sha256 == packet
+            && self.phase.estimate_keys().any(|key| {
+                self.phase.previous_basis(key).is_some_and(|b| {
+                    !b.full
+                        && b.scope.plan == path
+                        && b.scope.pins.get(path).is_some_and(|h| h == before)
+                        && b.publication.0 == *asset
+                        && b.scope.line == *line
+                        && self.phase.closed.get(key) == Some(&b.question_hash)
+                        && records::read(w, key).is_ok_and(|q| {
+                            q.metadata["session_id"] == self.id && q.hash == b.question_hash
+                        })
+                        && w.read(asset)
+                            .is_ok_and(|text| hash(text.as_bytes()) == b.publication.1)
                 })
-                && hash(p.candidate.as_bytes()) == after
-                && self.phase.estimate_keys().any(|key| {
-                    self.phase.previous_basis(key).is_some_and(|b| {
-                        !b.full
-                            && b.scope.plan == path
-                            && b.scope.pins.get(path).is_some_and(|h| h == before)
-                            && b.publication.0 == *asset
-                            && b.scope.line == *line
-                            && self.phase.closed.get(key) == Some(&b.question_hash)
-                            && records::read(w, key).is_ok_and(|q| {
-                                q.metadata["session_id"] == self.id && q.hash == b.question_hash
-                            })
-                            && w.read(asset)
-                                .is_ok_and(|text| hash(text.as_bytes()) == b.publication.1)
-                    })
-                })
-        })
+            })
     }
 
     fn estimate_update(&self, w: &Workspace, path: &str, command: &str) -> Result<Update> {
@@ -912,7 +1011,7 @@ fn execution_pin_with(
         }
     }
     let mut body = d.body.clone();
-    let initial = effort(&body, false)?;
+    let initial = crate::planning::estimates::initial(&d.metadata, &body)?;
     if let Some(mut range) = estimate_range(&body, REMAINING)? {
         if !estimate_rows(&body[range.clone()], REMAINING)?.is_empty()
             || matches!(state.as_str(), "in_progress" | "blocked")
@@ -995,7 +1094,7 @@ impl Estimate {
             }
             let table = crate::planning::estimate_range(&d.body, &["Role", "O", "M", "P"])?
                 .context("Missing estimate")?;
-            crate::planning::effort(&d.body, false)?;
+            crate::planning::estimates::initial(&d.metadata, &d.body)?;
             text += &format!(
                 "\n\n{}\n\n{}",
                 self.range_marker(path)?,

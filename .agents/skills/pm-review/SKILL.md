@@ -1,6 +1,7 @@
 ---
 name: "pm-review"
 description: "Review changes, iteration status, release readiness or post-release benefits against recorded evidence."
+pm_agent: {"version": "1", "references": ["../../../90_Agent/Playbooks/08-Review.md"]}
 ---
 
 # Change and delivery review

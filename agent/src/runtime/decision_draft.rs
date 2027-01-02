@@ -73,6 +73,49 @@ pub struct DraftOptions {
 }
 
 impl Session {
+    pub(super) fn workflow_targets(
+        &self,
+        w: &Workspace,
+        start: usize,
+        order: &[&str],
+        records: &Records,
+        receipts: &[ClarificationReceipt],
+    ) -> Result<Vec<Selection>> {
+        if order.is_empty() || !receipts.iter().any(ClarificationReceipt::has_pending_draft) {
+            return Ok(vec![]);
+        }
+        let mut choices = vec![];
+        // Session Question order, then canonical path order. A receipt on
+        // another workflow or an unverified predecessor conveys no scope.
+        for receipt in receipts {
+            let ClarificationReceipt::Published {
+                question_id,
+                question,
+                ..
+            } = receipt
+            else {
+                continue;
+            };
+            if self.question_excluded(question) {
+                continue;
+            }
+            for (path, row) in receipt.draft_targets() {
+                if row["state"] != "pending" {
+                    continue;
+                }
+                if let Ok(choice) =
+                    Selection::from_receipts(w, self, question_id, path, records, receipts)
+                    && order.contains(&choice.kind.as_str())
+                    && choice.workflow_revision(w, self, start)?
+                {
+                    choices.push(choice);
+                }
+            }
+        }
+        choices.sort_by_key(|c| order.iter().position(|k| *k == c.kind));
+        Ok(choices)
+    }
+
     fn require_draft_idle(&self) -> Result<()> {
         self.require_withdrawal_recovery()?;
         ensure!(
@@ -438,7 +481,42 @@ impl Selection {
         })
     }
 
+    pub(super) fn is_revision(&self) -> bool {
+        self.action == Action::Revise
+    }
+    fn workflow_revision(&self, w: &Workspace, s: &Session, start: usize) -> Result<bool> {
+        let Some(at) = s
+            .phase
+            .publication_boundary(&self.answer_path, &self.answer_sha256)
+        else {
+            return Ok(false);
+        };
+        if self.action == Action::Create {
+            return Ok(!s.question_excluded(&self.question)
+                && self.belongs_to(s, w, start)?
+                && !s.draft_saves(w, start, &[])?.contains_key(&self.target));
+        }
+        Ok(self.action == Action::Revise
+            && !s.question_excluded(&self.question)
+            && self.belongs_to(s, w, start)?
+            && self.owns_question(s, w, start, at)?
+            && s.reviewed_save(w, &self.target).is_some_and(|r| {
+                // Publication itself resolves the open Question cited in
+                // the predecessor. Selection::resolve pins its new bytes.
+                // All other original evidence must still be current.
+                r.packet.pins().all(|(path, sha)| {
+                    path == &self.question || grilling::adoption::current_pin(w, path, sha)
+                })
+            }))
+    }
+
     pub(super) fn verify(&self, w: &Workspace, s: &Session) -> Result<()> {
+        if s.scheduled_revision() {
+            ensure!(
+                self.workflow_revision(w, s, s.chat_objective.context("Missing workflow")?)?,
+                "Workflow revision evidence changed"
+            );
+        }
         s.check_revision_pins(w)?;
         self.verify_selection(w, s)
     }
@@ -456,6 +534,11 @@ impl Selection {
         let published=s.read_decision(w,&json!({"path":self.answer_path,"expected_sha256":self.answer_sha256,"section":self.section}))?;
         Ok(format!(
             include_str!("../../resources/prompts/task/decision-draft.md"),
+            origin = if s.scheduled_revision() {
+                "Workflow"
+            } else {
+                "Operator"
+            },
             selection = serde_json::to_string(self)?,
             published = published["content"]
         ))
@@ -521,7 +604,7 @@ impl Selection {
             // Rebuild the preview and its guidance with the candidate staged.
             // Register dispatch only after all checks, before the atomic rename.
             preview.ensure_current(rt, call, args, s)?;
-            s.check_draft_support(call, &packet)?;
+            s.check_draft_support(&rt.workspace, call, &packet)?;
             rt.validate_selected_guidance(s)?;
             begin()
         };
@@ -536,7 +619,8 @@ impl Selection {
                     // recording that outcome, just as for a successful write.
                     let access = crate::vault::preserve_replacement_access(&path, staged);
                     check(staged)?;
-                    access
+                    access?;
+                    crate::draft_lifecycle::before_replace(&rt.workspace, &self.target)
                 })?
             }
         }

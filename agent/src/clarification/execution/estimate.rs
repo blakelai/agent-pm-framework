@@ -83,14 +83,16 @@ pub(super) fn permits(
         "Changed design receipt"
     );
     let pinned = |p: &str, h: &str| citations.iter().any(|c| c["path"] == p && c["sha256"] == h);
+    let scoped = m["covers_ac"].as_array().is_some_and(|a| !a.is_empty());
     if !pinned(
         crate::tools::string(s, "target")?,
         crate::tools::string(s, "target_before_sha256")?,
-    ) || !s["originals"]
-        .as_object()
-        .unwrap()
-        .iter()
-        .any(|(p, h)| pinned(p, h.as_str().unwrap()))
+    ) || !scoped
+        && !s["originals"]
+            .as_object()
+            .unwrap()
+            .iter()
+            .any(|(p, h)| pinned(p, h.as_str().unwrap()))
         || citations
             .iter()
             .any(|c| c["path"] == s["plan"] || c["path"] == q.path)
@@ -98,11 +100,11 @@ pub(super) fn permits(
         return Ok(false);
     }
     let r = Records::for_edit(w)?;
-    let reqs = r.targets(m.get("requirements"), &["requirement"])?;
+    let reqs = traceability::case_scope(&r, m)?.requirements;
     if reqs.is_empty()
         || !reqs
             .iter()
-            .all(|d| s["requirements"][&d.path] == d.hash && pinned(&d.path, &d.hash))
+            .all(|d| s["requirements"][&d.path] == d.hash && (scoped || pinned(&d.path, &d.hash)))
     {
         return Ok(false);
     }

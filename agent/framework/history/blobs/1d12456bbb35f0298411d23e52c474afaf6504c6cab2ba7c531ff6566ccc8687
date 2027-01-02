@@ -1,0 +1,35 @@
+---
+type: "Reference"
+language: "en"
+title: "Evidence and clarification policy"
+generated: {"by": "agent:codex", "at": "2026-12-05T08:12:02+08:00"}
+---
+
+# Evidence and clarification policy
+
+Read the [project clarification mode](#project-clarification-mode) before deciding which gaps matter, including in directly invoked Skills.
+
+## Resolve an information gap
+
+1. Inspect authorized sources. Cite the passage, version and scope. Keep conflicting accounts visible; reuse prior answers only for the premise they establish.
+2. Ask every in-scope decision whose prerequisites are settled in one round, including independent decisions. Order by impact with stable ties. For each, state the evidence, precise gap, affected work and exact material needed. Offer a labeled suggestion and rationale only when supported. Allow another answer or pending confirmation.
+3. In plain chat, number the questions. Use the [Question template](../80_Templates/Question.md) in the project language. Record actual replies and their source, date and scope. Request an owner or date only when needed; leave unknown fields null. Obtain authorization before contacting anyone externally.
+4. Accept partial replies and deferral. Reassess after each actual answer; keep unanswered questions open without repeating them. Ask a dependent question when its prerequisite is answered. Continue supported independent work and keep the Run blocked while the requested outcome depends on a missing decision. Silence, elapsed time and model confidence supply no evidence.
+5. In native Chat, stage replies in the originating session without creating individual answer assets. When the operator ends the phase, preview one conclusion with question IDs, evidence locators, affected scope and unresolved gaps. Publish only after explicit confirmation of the reviewed digest. See the [native clarification procedure](../agent/Clarification.md). Other hosts use their available recording workflow.
+6. Resolve a question only when its answer supplies the missing premise. Update affected drafts, repeat relevant checks and apply [baseline rules](../00_Governance/Baselines-and-Changes.md) to approved content.
+
+## Evidence and reasoning
+
+- Cite original passages, user answers, image regions, repository revisions and lines, or actual execution records. For repository identity, revision and ownership, cite the registration note or snapshot metadata.
+- Distinguish attributed claims, observations, verified facts and deductions. Give the premises, method and limits of each deduction or calculation. Ask about unsupported premises.
+- Attribute stakeholder-supplied assumptions and record their confirmation state. Label requested scenarios and fixtures explicitly. Require supplied or evidenced inputs for estimates, availability, commitments, acceptance thresholds and observed outcomes. Keep unknown effort distinct from zero.
+
+## Completion
+
+Map each factual assertion to a source passage or supported deduction. Check inherited BRD or PRD claims against original evidence as well as the upstream record. For a required measurement, ask for a baseline and method when absent; apply the project clarification mode before requesting optional measurements. An enforced validation rule alone cannot establish an observed KPI. Confirm deployment before making current capability or absence claims from static code. Require inventory evidence for claims of dependency completeness. Use templates and exception checklists to identify questions. Treat placeholders and test fixtures as non-project data.
+
+Before Agent draft writes, [automated source-to-claim review](../agent/Grounding.md) raises scoped questions for unresolved claims. Review actual sources and outputs after automated checks. Verify that required questions were presented and relied-on answers have provenance. List unresolved questions, dependent work and completed independent work in the English Run and user response.
+
+## Project clarification mode
+
+Read `clarification_mode` in project Settings before selecting gaps. Absent or `full` uses the standard process. `delivery-focused` applies this rule to every stage and directly invoked Skill. In delivery-focused mode, ask only when the missing premise changes the requested requirements, system analysis, acceptance/evidence, or an actual delivery decision. Name the affected decision and scope; keep supported independent work moving. Use supplied management facts and honor explicit operator requests. Leave incidental internal assignments, KPI, benefits and tracking ownership unknown without asking or blocking. An actual refund authorization or required release sign-off is material even when it names a person. Without effort and capacity evidence, offer a clearly labeled draft of dependencies and milestones. Label scenario assumptions separately; never infer committed dates, capacity, approval or a formal forecast. Existing unanswered questions retain their history. Unknown scopes and unclassified legacy questions retain their existing gates.

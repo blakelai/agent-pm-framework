@@ -6,7 +6,7 @@ use super::*;
 use crate::{records, store::CallRecord};
 use continuation::ArchivedSelection;
 use decision_draft::Selection;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 // Source renewals have no ledger row. Distinguish an empty path at
 // confirmation from an old session with no checkpoint at all.
@@ -38,7 +38,7 @@ pub(super) struct DraftSave {
 }
 
 impl DraftSave {
-    fn completed(call: &CallRecord) -> Result<Option<Self>> {
+    pub(super) fn completed(call: &CallRecord) -> Result<Option<Self>> {
         if call.name != "write_draft" || call.status != "completed" {
             return Ok(None);
         }
@@ -48,7 +48,7 @@ impl DraftSave {
     // The caller has already selected completed native write_draft calls.
     fn parse(call: &CallRecord, raw: &str) -> Result<Option<Self>> {
         let result: Value = serde_json::from_str(raw)?;
-        if result["status"] != "draft_saved" {
+        if !matches!(result["status"].as_str(), Some("saved" | "draft_saved")) {
             return Ok(None);
         }
         Ok(Some(Self {
@@ -59,7 +59,11 @@ impl DraftSave {
     }
 
     fn path(&self) -> Result<&str> {
-        tools::string(&self.args, "path")
+        if self.result["status"] == "saved" {
+            tools::string(&self.result["document"], "path")
+        } else {
+            tools::string(&self.args, "path")
+        }
     }
 
     // Match the last observation first. A rejected repeat cannot borrow
@@ -76,7 +80,7 @@ impl DraftSave {
                 && r.packet.path == path
                 && self.result["grounding_review"]["packet_sha256"] == r.packet_sha256
         }) && let Some(sha) = self.result["sha256"].as_str()
-            && supported_candidate(r, path, sha)?
+            && supported_candidate(s, r, path, sha)?
         {
             return Ok(Some(r));
         }
@@ -131,18 +135,30 @@ impl DraftSave {
 // Finalized source renewals have their own identity and chronology, but
 // commit to the same reviewed bytes as a native save.
 pub(super) fn supported_candidate(
+    session: &Session,
+    r: &grounding::Observation,
+    path: &str,
+    sha: &str,
+) -> Result<bool> {
+    Ok(session.completed_dispatch(r)? && supported_response(r, path, sha)?)
+}
+
+// Pending writes separately prove current dispatch, scope, policy and retry
+// chronology via replay_support. A saved response alone grants no permission.
+pub(super) fn supported_response(
     r: &grounding::Observation,
     path: &str,
     sha: &str,
 ) -> Result<bool> {
     Ok(r.state == "completed"
-        && r.valid_terminal()
         && r.outcome == Some(grounding::ReviewOutcome::Supported)
         && r.packet.path == path
         && r.candidate_sha256 == sha
         && r.packet.candidate_sha256 == sha
         && hash(r.packet.candidate.as_bytes()) == sha
-        && r.packet.fingerprint()? == r.packet_sha256)
+        && (r.packet.fingerprint()? == r.packet_sha256
+            || r.packet.matches_previous_digest(&r.packet_sha256)?)
+        && r.replay(&r.packet).is_ok())
 }
 
 impl Session {
@@ -298,6 +314,86 @@ impl Session {
         Ok(saved)
     }
 
+    // An available completed receipt can reveal stripped provenance in a
+    // same-version external edit. Return only public Question paths. Never
+    // reconstruct an answer, authorize a write or apply a prior revision.
+    pub(crate) fn recorded_holds(records: &records::Records) -> BTreeMap<String, BTreeSet<String>> {
+        let mut index = BTreeMap::<String, BTreeSet<String>>::new();
+        let open = records
+            .active
+            .iter()
+            .filter(|q| {
+                q.kind == "question"
+                    && q.metadata["workflow_status"] == "open"
+                    && q.metadata.get("clarification_schema").is_some()
+            })
+            .filter_map(|q| {
+                Some((
+                    q.path.as_str(),
+                    (q.metadata["session_id"].as_str()?, q.hash.as_str()),
+                ))
+            })
+            .collect::<BTreeMap<_, _>>();
+        if open.is_empty() {
+            return index;
+        }
+        let Some(store) = records
+            .workspace
+            .path(".pm-agent/runtime.sqlite3")
+            .ok()
+            .and_then(|p| Store::read_only(&p).ok())
+        else {
+            return index;
+        };
+        for id in open.values().map(|(id, _)| *id).collect::<BTreeSet<_>>() {
+            let Ok(session) = store.load::<Self>(id) else {
+                continue;
+            };
+            if session.id != id || !session.is_chat() {
+                continue;
+            }
+            let Ok(saves) = session.reviewed_saves(&records.workspace) else {
+                continue;
+            };
+            for (path, review) in saves {
+                if !review.packet.contract.document() || review.packet.plan_holds.is_empty() {
+                    continue;
+                }
+                let Some(current) = records
+                    .active
+                    .iter()
+                    .find(|d| d.path == path && d.hash != review.candidate_sha256)
+                else {
+                    continue;
+                };
+                let Ok((prior, _)) = parse_note(&review.packet.candidate) else {
+                    continue;
+                };
+                if prior["id"] != current.metadata["id"]
+                    || prior["type"] != current.kind
+                    || prior["version"] != current.metadata["version"]
+                {
+                    continue;
+                }
+                for source in &review.packet.sources {
+                    if open.get(source.path.as_str()) == Some(&(id, source.sha256.as_str()))
+                        && review
+                            .packet
+                            .plan_holds
+                            .iter()
+                            .any(|h| h.path == source.path)
+                    {
+                        index
+                            .entry(path.clone())
+                            .or_default()
+                            .insert(source.path.clone());
+                    }
+                }
+            }
+        }
+        index
+    }
+
     // A later review can have an identical packet but a different judgment.
     // Only the local execution that supplied the current receipt can take credit.
     pub(super) fn reviewed_save<'a>(
@@ -328,7 +424,7 @@ impl Session {
             let Ok(result) = serde_json::from_str::<Value>(output) else {
                 continue;
             };
-            if result["status"] != "draft_saved" {
+            if !matches!(result["status"].as_str(), Some("saved" | "draft_saved")) {
                 continue;
             }
             let execution = self.tool_execution_at(index, wire);
@@ -344,14 +440,13 @@ impl Session {
         Ok(saves)
     }
 
-    // Ownership and workflow projection need a unique dispatch position
-    // for this execution. Selection replay additionally rejects duplicates
-    // anywhere in the map, including within one dispatch.
+    // Every execution has exactly one wire owner, even within one dispatch.
     pub(super) fn execution_index(&self, execution: &str) -> Option<usize> {
         let mut positions = self
             .tool_executions
             .iter()
-            .filter(|(_, calls)| calls.values().any(|id| id == execution));
+            .flat_map(|(index, calls)| calls.values().map(move |id| (index, id)))
+            .filter(|(_, id)| *id == execution);
         let (&index, _) = positions.next()?;
         positions.next().is_none().then_some(index)
     }
@@ -651,9 +746,155 @@ impl Session {
     }
 }
 
+impl Session {
+    /// Bind only an actual saved, replayable review, never an inventory of reads.
+    pub(super) fn bind_reviewed_criteria(
+        &self,
+        w: &Workspace,
+        packet: &mut grounding::Packet,
+    ) -> Result<()> {
+        let r = records::Records::for_edit(w)?;
+        let scope = crate::traceability::case_scope(&r, &parse_note(&packet.candidate)?.0)?;
+        let saves = self.reviewed_saves(w)?;
+        // A pinned requirement in the packet alone cannot vouch for a
+        // derived unit. Its own save must replay at the identical bytes.
+        if scope.requirements.iter().any(|req| {
+            saves
+                .get(&req.path)
+                .is_none_or(|o| o.candidate_sha256 != req.hash)
+        }) {
+            return Ok(());
+        }
+        for (id, ac) in scope.criteria {
+            let p = r.by_id(&id)?;
+            let Some(observation) = saves.get(&p.path).filter(|o| o.candidate_sha256 == p.hash)
+            else {
+                continue;
+            };
+            let review = observation.replay(&observation.packet)?;
+            let Ok((unit, line)) =
+                crate::claims::lineage::declaration_position(p, &observation.packet.candidate, &ac)
+            else {
+                continue;
+            };
+            if review.assessments.iter().any(|a| {
+                a.unit_id == unit
+                    && a.classification == grounding::Classification::Supported
+                    && !a.evidence.is_empty()
+            }) {
+                packet
+                    .reviewed_ac_lines
+                    .entry(p.path.clone())
+                    .or_default()
+                    .insert(line);
+            }
+        }
+        Ok(())
+    }
+}
+
 #[cfg(test)]
 mod publication_window_tests {
     use super::*;
+    #[test]
+    // Synthetic completed observations from the f321581 release and
+    // three previews. Session::completed_dispatch independently authenticates
+    // the reservation before supported_candidate can use this response.
+    fn completed_preview_receipts_replay_only_as_history() {
+        for bytes in [
+            include_str!("../../tests/fixtures/f321581-ChatCompletions.json"),
+            include_str!("../../tests/fixtures/f321581-Responses.json"),
+            include_str!("../../tests/fixtures/2a83bd7-ChatCompletions.json"),
+            include_str!("../../tests/fixtures/2a83bd7-Responses.json"),
+            include_str!("../../tests/fixtures/205bfb7-ChatCompletions.json"),
+            include_str!("../../tests/fixtures/205bfb7-Responses.json"),
+            include_str!("../../tests/fixtures/e91b853-ChatCompletions.json"),
+            include_str!("../../tests/fixtures/e91b853-Responses.json"),
+        ] {
+            let r: grounding::Observation = serde_json::from_str(bytes).unwrap();
+            let valid = |x: &grounding::Observation| {
+                supported_response(x, &r.packet.path, &r.candidate_sha256).unwrap_or(false)
+            };
+            assert!(valid(&r));
+            assert_ne!(r.packet.fingerprint().unwrap(), r.packet_sha256);
+            assert!(r.packet.review_step(&[&r], &[], 0).is_err());
+            for mutation in 0..9 {
+                let mut x = r.clone();
+                match mutation {
+                    0 if x.packet.reviewed_ac_lines.is_empty() => {
+                        x.packet
+                            .reviewed_ac_lines
+                            .entry("injected".into())
+                            .or_default()
+                            .insert(1);
+                    }
+                    0 => x.packet.reviewed_ac_lines.clear(),
+                    1 => x.packet_sha256 = "0".repeat(64),
+                    2 => x.response = None,
+                    3 => x.state = "started".into(),
+                    4 => x.packet.sources[0].content.push('!'),
+                    5 => x.terminal.as_mut().unwrap().transport.completed = false,
+                    6 => x.review.as_mut().unwrap().assessments[0]
+                        .rationale
+                        .push('!'),
+                    7 => x.response.as_mut().unwrap()["calls"][0]["arguments"] = json!("{}"),
+                    _ => x.packet.candidate.push(' '),
+                }
+                assert!(!valid(&x));
+            }
+        }
+    }
+    #[test]
+    fn recorded_support_does_not_authorize_a_new_dispatch() {
+        let data: Value =
+            serde_json::from_str(include_str!("../../tests/fixtures/source-journal-022.json"))
+                .unwrap();
+        let session: Session = serde_json::from_value(data["session"].clone()).unwrap();
+        let original = session.draft_reviews.last().unwrap();
+        let valid = |r: &grounding::Observation| {
+            supported_response(r, &original.packet.path, &original.candidate_sha256)
+                .unwrap_or(false)
+        };
+        assert!(valid(original));
+        assert!(!session.completed_dispatch(original).unwrap());
+        assert!(session.source_journal_dispatch(original).unwrap());
+        assert_ne!(
+            original.packet_sha256,
+            original.packet.fingerprint().unwrap()
+        );
+        assert!(
+            original
+                .packet
+                .review_step(&[original], &original.execution_scopes, 0)
+                .is_err()
+        );
+        for defect in [
+            "source",
+            "pin",
+            "digest",
+            "response",
+            "assessment",
+            "candidate",
+            "scope",
+        ] {
+            let mut broken = original.clone();
+            match defect {
+                "source" => broken.packet.sources[0].content.push('!'),
+                "pin" => broken.packet.sources[0].sha256 = "0".repeat(64),
+                "digest" => broken.packet_sha256 = "0".repeat(64),
+                "response" => {
+                    broken.response.as_mut().unwrap()["calls"][0]["arguments"] = json!("{}")
+                }
+                "assessment" => broken.review.as_mut().unwrap().assessments[0]
+                    .rationale
+                    .push('!'),
+                "candidate" => broken.packet.candidate.push('!'),
+                _ => broken.packet.delivery_focused = !broken.packet.delivery_focused,
+            }
+            assert!(!valid(&broken), "{defect}");
+        }
+    }
+
     #[test]
     fn only_replay_source_renewals_after_the_published_revision() {
         // v1 saved, renewal #4 creates the published v2. Renewal #8

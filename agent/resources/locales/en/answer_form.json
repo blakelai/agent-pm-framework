@@ -1,4 +1,6 @@
 {
+  "selected_option": "Selected option",
+  "choose_option": "F8 cycle options / free text",
   "no_current_questions_to_answer": "No current questions to answer",
   "this_form_belongs_to_another_session": "This form belongs to another session",
   "the_current_round_has_duplicate_question": "The current round has duplicate question identities",
@@ -22,8 +24,8 @@
   "switch_pane": "Tab / Shift+Tab  Switch question   PgUp/PgDn  Read context\nCtrl+Y  Use imported answer   Ctrl+K  Keep current choice\nCtrl+D  Defer   Ctrl+S  Submit round   Esc  Return to Chat",
   "accept_import": "Tab / Shift+Tab  Switch question   PgUp/PgDn  Read context\nCtrl+K  Keep current choice   Ctrl+D  Defer\nCtrl+S  Submit round   Esc  Return to Chat",
   "keep_choice": "Tab / Shift+Tab  Switch question   PgUp/PgDn  Read context\nCtrl+K  Confirm current choice   Ctrl+D  Defer\nCtrl+S  Submit round   Esc  Return to Chat",
-  "confirm_choice": "Tab / Shift+Tab  Switch question   PgUp/PgDn  Read context\nCtrl+D  Toggle pending   Ctrl+U  Toggle withdrawal\nEsc → /exclude-question QUESTION-ID: outside current scope\nCtrl+S  Submit round   Esc  Return to Chat",
-  "defer": "{keys}\nF7 Review work scope · F5 Export questionnaire · F6 Import questionnaire · {review_count} to review · {staged} staged · {blank} blank/deferred",
+  "confirm_choice": "Tab / Shift+Tab  Switch question   PgUp/PgDn  Read context\nCtrl+D  Toggle pending   Ctrl+U  Toggle withdrawal\nF5 Export · F6 Import\nCtrl+S  Submit round   Esc  Return to Chat",
+  "defer": "{keys}\nF7 Actions · F5 Export questionnaire · F6 Import questionnaire · {review_count} to review · {staged} staged · {blank} blank/deferred",
   "controls": "Questionnaire entry needs review",
   "import_review": "The questionnaire leaves this answer blank.",
   "import_blank": "Question in the questionnaire",

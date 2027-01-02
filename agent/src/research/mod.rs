@@ -84,11 +84,7 @@ pub fn packet(w: &Workspace, plan: &Plan) -> Result<Value> {
         "Line ranges must name a selected file"
     );
     let records = Records::load(w)?;
-    let repo = records.by_id(&format!("REPO-{}", plan.repo_id))?;
-    ensure!(
-        repo.kind == "repository" && repo.metadata["repo_id"] == plan.repo_id,
-        "Repository identity mismatch"
-    );
+    let repo = records.repository(&plan.repo_id)?;
     let manifest = sources::manifest_index(w, &plan.repo_id, &plan.snapshot_id)?;
     let mut files = vec![];
     let mut size = 0;
@@ -204,13 +200,7 @@ pub fn record(w: &Workspace, plan: &Plan, finding: &Finding) -> Result<Value> {
             "Evidence ID already used. Choose a new ID for a changed finding"
         );
     } else {
-        ensure!(
-            !Records::load(w)?
-                .active
-                .iter()
-                .any(|d| d.id.as_ref() == Some(&plan.id)),
-            "Duplicate research ID"
-        );
+        w.check_document_id(&plan.id, None)?;
         atomic_create(&dest, content.as_bytes())?;
     }
     Ok(
@@ -225,7 +215,18 @@ pub(crate) fn worker_tools() -> Vec<crate::provider::ToolSpec> {
         crate::tools::spec(
             "submit_finding",
             tool_text!(research.submit_finding),
-            json!({"packet_sha256":{"type":"string"},"document_language":{"type":"string"},"conclusion":{"type":"string"},"limitations":{"type":"string"},"citations":{"type":"array","minItems":1,"maxItems":16,"items":{"type":"object","properties":{"file":{"type":"string"},"start":{"type":"integer","minimum":1},"end":{"type":"integer","minimum":1},"quote":{"type":"string"}},"required":["file","start","end","quote"],"additionalProperties":false}}}),
+            json!({
+                "packet_sha256":{"type":"string","description":tool_text!(research.packet_sha256)},
+                "document_language":{"type":"string","description":tool_text!(research.document_language)},
+                "conclusion":{"type":"string","description":tool_text!(research.conclusion)},
+                "limitations":{"type":"string","description":tool_text!(research.limitations)},
+                "citations":{"type":"array","description":tool_text!(research.citations),"minItems":1,"maxItems":16,"items":{"type":"object","properties":{
+                    "file":{"type":"string","description":tool_text!(research.file)},
+                    "start":{"type":"integer","description":tool_text!(research.start),"minimum":1},
+                    "end":{"type":"integer","description":tool_text!(research.end),"minimum":1},
+                    "quote":{"type":"string","description":tool_text!(research.quote)}
+                },"required":["file","start","end","quote"],"additionalProperties":false}}
+            }),
             &[
                 "packet_sha256",
                 "document_language",
@@ -237,7 +238,7 @@ pub(crate) fn worker_tools() -> Vec<crate::provider::ToolSpec> {
         crate::tools::spec(
             "report_gap",
             tool_text!(research.report_gap),
-            json!({"gap":{"type":"string","minLength":1}}),
+            json!({"gap":{"type":"string","description":tool_text!(research.gap),"minLength":1}}),
             &["gap"],
         ),
     ]

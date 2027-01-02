@@ -267,7 +267,7 @@ async fn grounding_question_reopens_at_each_publication_boundary_without_review_
         atomic_write(&w.path(source).unwrap(), b"Deposit unknown.").unwrap();
         let target = "04_Requirements/PRD-BOOKING.md";
         let claim = "Deposit is 30%.";
-        let content=note(json!({"id":"PRD-BOOKING","type":"prd","title":"Booking","doc_status":"draft","language":w.language().unwrap()}),&format!("# Booking\n\n{claim}")).unwrap();
+        let content=note(json!({"id":"PRD-BOOKING","type":"contract","title":"Booking","doc_status":"draft","language":w.language().unwrap()}),&format!("# Booking\n\n{claim}")).unwrap();
         let args = json!({"path":target,"content":content,"expected_hash":null,"citations":[{"path":source,"sha256":hash(b"Deposit unknown.")}]});
         let review = json!({"decision":"needs_clarification","checked_sources":[1],
             "assessments":[{"unit_id":1,"classification":"structural","rationale":"Heading","evidence":[]},{"unit_id":2,"classification":"needs_clarification","rationale":"No decision","evidence":[]}],

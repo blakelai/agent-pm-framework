@@ -593,9 +593,13 @@ fn public_validate_distinguishes_draft_owner_from_context_and_formal_state() {
     update(brd, json!({"contexts":[]}));
     update(pbi, json!({"sprint":1}));
     let findings = inspect(1);
-    assert!(findings.contains(&format!("{brd}|ERROR|CONTEXT")));
+    assert!(findings.contains(&format!("{brd}|WARN|CONTEXT")));
+    assert!(!findings.contains(&format!("{brd}|ERROR|CONTEXT")));
     assert!(findings.contains(&format!("{pbi}|ERROR|OWNERSHIP")));
-    update(brd, json!({"doc_status":"in_review","contexts":["alpha"]}));
+    update(brd, json!({"doc_status":"in_review"}));
+    let findings = inspect(1);
+    assert!(findings.contains(&format!("{brd}|ERROR|CONTEXT")));
+    update(brd, json!({"contexts":["alpha"]}));
     update(pbi, json!({"sprint":null,"delivery_status":"ready"}));
     let formal = inspect(1);
     for path in [brd, pbi] {

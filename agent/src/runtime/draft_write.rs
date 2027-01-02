@@ -52,8 +52,13 @@ impl Session {
     ) -> Result<bool> {
         let meta = parse_note(&packet.candidate)?.0;
         Ok(crate::draft_lifecycle::requires_preview(
-            self.chat_objective
-                .and_then(|index| self.rewind_prompt(index))
+            self.chat
+                .as_ref()
+                .and_then(|c| c.instructions.last().map(String::as_str))
+                .or_else(|| {
+                    self.chat_objective
+                        .and_then(|index| self.rewind_prompt(index))
+                })
                 .or_else(|| {
                     self.goal
                         .as_ref()?
@@ -73,6 +78,7 @@ impl Session {
 
     pub(super) fn check_draft_support(
         &self,
+        w: &Workspace,
         call: &Call,
         packet: &grounding::Packet,
     ) -> Result<()> {
@@ -84,14 +90,15 @@ impl Session {
             .find(|r| r.local_id() == call.local_id() && r.packet_sha256 == fingerprint)
             .context("Missing review for this draft execution")?;
         ensure!(
-            draft_history::supported_candidate(
-                observation,
-                &packet.path,
-                &packet.candidate_sha256
-            )?,
+            draft_history::supported_response(observation, &packet.path, &packet.candidate_sha256)?,
             "Missing supported review for this draft execution"
         );
-        Ok(())
+        grounding::check_plan_holds(
+            w,
+            packet,
+            observation.review.as_ref().context("Missing review")?,
+            |path| self.held_remainder(path),
+        )
     }
 }
 
@@ -110,6 +117,7 @@ impl Runtime {
         }
         let args: Value = serde_json::from_str(&call.arguments)?;
         s.verify_dispatch(&self.workspace, call, &args)?;
+        let args = s.draft_args(&self.workspace, &args)?;
         let guidance = self.review_guidance_digest(s)?;
         let preview = s.requires_draft_preview(&self.workspace, &args, packet)?;
         let applicable = baseline(&self.workspace, packet)?;
@@ -148,10 +156,20 @@ impl Runtime {
         packet: &grounding::Packet,
     ) -> Result<()> {
         self.review_authority(s, call, packet)?;
-        let args = serde_json::from_str(&call.arguments)?;
+        let args = s.draft_args(&self.workspace, &serde_json::from_str(&call.arguments)?)?;
+        if s.is_chat()
+            && crate::draft_lifecycle::status_repair(
+                &self.workspace,
+                &packet.path,
+                args["expected_hash"].as_str(),
+                &packet.candidate,
+            )?
+        {
+            return Ok(());
+        }
         let scopes = self.design_bindings(s, packet, &args)?;
         s.replay_support(packet, call.local_id(), &scopes)?;
-        s.check_draft_support(call, packet)
+        s.check_draft_support(&self.workspace, call, packet)
     }
 }
 
@@ -173,6 +191,16 @@ impl Reviewed<'_> {
         call: &Call,
         args: &Value,
     ) -> Result<Value> {
+        self.commit_with_proof(rt, s, call, args, None)
+    }
+    pub(super) fn commit_with_proof(
+        &self,
+        rt: &Runtime,
+        s: &Session,
+        call: &Call,
+        args: &Value,
+        publication: Option<&crate::claims::Publication>,
+    ) -> Result<Value> {
         let w = &rt.workspace;
         let packet = self.packet;
         let target = w.path(&packet.path)?;
@@ -192,23 +220,26 @@ impl Reviewed<'_> {
                     self.baseline == Some(baseline(w, packet)?.as_str()),
                     "Applicable baseline changed before write"
                 );
-                if let Some(identity) = self.identity {
-                    rt.scoped_packet(s, args, identity)?
-                } else {
-                    grounding::Packet::prepare(w, args)?
-                }
+                rt.recheck_document(s, args, self.identity.is_some())?
             };
             ensure!(
                 current.fingerprint()? == packet.fingerprint()?
                     && current.candidate == packet.candidate,
                 "Draft or evidence changed before write"
             );
-            rt.verify_reviewed_draft(s, call, packet)
+            rt.verify_reviewed_draft(s, call, packet)?;
+            if let Some(proof) = publication {
+                proof.stage(w)?;
+            }
+            Ok(())
         };
         if args["expected_hash"].is_null() && !estimate_command(args) {
             crate::workspace::atomic_create_with(&target, packet.candidate.as_bytes(), check)?;
         } else {
-            crate::workspace::atomic_write_with(&target, packet.candidate.as_bytes(), check)?;
+            crate::workspace::atomic_write_with(&target, packet.candidate.as_bytes(), |file| {
+                check(file)?;
+                crate::draft_lifecycle::before_replace(w, &packet.path)
+            })?;
         }
         Ok(
             json!({"status":"draft_saved","sha256":packet.candidate_sha256,"semantic_review":"required"}),

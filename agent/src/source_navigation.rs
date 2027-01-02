@@ -33,7 +33,7 @@ fn file(w: &Workspace, path: &str, kind: &str, expected: Option<&str>) -> Result
     )
 }
 
-fn material_asset(d: &Document) -> Result<(&str, &str)> {
+pub(crate) fn material_asset(d: &Document) -> Result<(&str, &str)> {
     let asset = d.metadata["asset"]
         .as_str()
         .context("Source has no asset path")?;
@@ -117,6 +117,53 @@ impl EvidenceCitation<'_> {
     }
 }
 
+/// Verified captured bytes are independent of whether a consumer permits stale evidence.
+pub(crate) struct RepositoryCapture {
+    pub originals: Vec<(String, String)>,
+    pub primary_text: String,
+    pub stale: bool,
+}
+
+pub(crate) fn repository_capture(r: &Records, claim: &Document) -> Result<RepositoryCapture> {
+    let m = &claim.metadata;
+    let w = &r.workspace;
+    ensure!(
+        m["source_id"].is_null() && m["source"].is_null(),
+        "Conflicting evidence origins"
+    );
+    let repo = records::string(m, "repo_id")?;
+    let registration = r.repository(&repo)?;
+    ensure!(visible(&registration.path), "Invalid repository");
+    let snapshot = records::string(m, "snapshot_id")?;
+    let capture = sources::manifest_index(w, &repo, &snapshot)?;
+    let pins = sources::capture_pins(m, &capture)?;
+    let latest = records::string(&registration.metadata, "latest_snapshot")?;
+    let current = if latest == snapshot {
+        &capture
+    } else {
+        &sources::manifest_index(w, &repo, &latest)?
+    };
+    let mut required = Vec::new();
+    let mut primary = None;
+    for (name, sha) in &pins {
+        ensure!(visible(name), "Hidden capture");
+        let path = sources::captured_path(&snapshot, name);
+        let text = sources::checked_text(w, &path, sha)?;
+        if m["source_path"] == *name {
+            primary = Some(text);
+        }
+        required.push((path, sha.as_str().context("Invalid pin")?.to_owned()));
+    }
+
+    let stale =
+        latest != snapshot && !sources::changed_capture_files(w, &pins, current)?.is_empty();
+    Ok(RepositoryCapture {
+        originals: required,
+        primary_text: primary.context("Missing primary capture")?,
+        stale,
+    })
+}
+
 /// Return the exact pins required for the declared claim. Research notes
 /// already carry their own recursive sources, checked by the packet builder.
 pub(crate) fn evidence_originals(
@@ -128,41 +175,9 @@ pub(crate) fn evidence_originals(
     let w = &r.workspace;
     let digest = records::string(m, "source_sha256")?;
     if !m["repo_id"].is_null() {
-        ensure!(
-            m["source_id"].is_null() && m["source"].is_null(),
-            "Conflicting evidence origins"
-        );
-        let repo = records::string(m, "repo_id")?;
-        let registration = r.by_id(&format!("REPO-{repo}"))?;
-        ensure!(
-            registration.kind == "repository"
-                && registration.metadata["repo_id"] == repo
-                && visible(&registration.path),
-            "Invalid repository"
-        );
-        let snapshot = records::string(m, "snapshot_id")?;
-        let capture = sources::manifest_index(w, &repo, &snapshot)?;
-        let pins = sources::capture_pins(m, &capture)?;
-        let latest = records::string(&registration.metadata, "latest_snapshot")?;
-        let current = if latest == snapshot {
-            &capture
-        } else {
-            &sources::manifest_index(w, &repo, &latest)?
-        };
-        let mut required = Vec::new();
-        for (name, sha) in &pins {
-            ensure!(visible(name), "Hidden capture");
-            let path = sources::captured_path(&snapshot, name);
-            sources::checked_text(w, &path, sha)?;
-            required.push((path, sha.as_str().context("Invalid pin")?.to_owned()));
-        }
-        if latest != snapshot {
-            ensure!(
-                sources::changed_capture_files(w, &pins, current)?.is_empty(),
-                "Evidence differs from latest capture"
-            );
-        }
-        return Ok(required);
+        let capture = repository_capture(r, claim)?;
+        ensure!(!capture.stale, "Evidence differs from latest capture");
+        return Ok(capture.originals);
     }
     let id = records::string(m, "source_id")?;
     records::identifier(&id)?;
@@ -200,6 +215,118 @@ pub(crate) fn evidence_originals(
     Ok(pins)
 }
 
+/// An extraction has no independent identity. Resolve it through its unique
+/// intake record, re-render the bytes and return the integrity dependency.
+pub(crate) fn extraction_origin(
+    w: &Workspace,
+    path: &str,
+    sha: &str,
+) -> Result<Option<(String, String)>> {
+    Ok(passages(w, path, sha)?.map(|origin| (origin.asset, origin.digest)))
+}
+
+/// Intersect a selected physical interval with each source chunk separately.
+/// Never bridge generated rows, even when adjacent chunks are both selected.
+pub(crate) fn intersect(
+    spans: &[[usize; 2]],
+    lo: usize,
+    hi: usize,
+) -> impl Iterator<Item = [usize; 2]> + '_ {
+    spans.iter().filter_map(move |[a, b]| {
+        let range = [lo.max(*a), hi.min(*b)];
+        (range[0] <= range[1]).then_some(range)
+    })
+}
+pub(crate) fn covers(spans: &[[usize; 2]], lo: usize, hi: usize) -> bool {
+    intersect(spans, lo, hi).any(|r| r == [lo, hi])
+}
+pub(crate) fn require_passage(spans: &[[usize; 2]], row: &Value) -> Result<()> {
+    let lo = row["start_line"]
+        .as_u64()
+        .context("Missing extraction start")? as usize;
+    let hi = row["end_line"].as_u64().context("Missing extraction end")? as usize;
+    ensure!(
+        lo > 0 && intersect(spans, lo, hi).next().is_some(),
+        "Select original extraction text within {:?}, excluding generated headings and placeholders",
+        spans.iter().take(12).collect::<Vec<_>>()
+    );
+    Ok(())
+}
+
+pub(crate) fn check_extracted_ranges(w: &Workspace, m: &Value) -> Result<()> {
+    let mut origins = std::collections::BTreeMap::new();
+    let pinned = |path: &str, sha: &str| {
+        m["sources"].as_array().is_some_and(|a| {
+            a.iter()
+                .any(|s| s["resource"] == path && s["sha256"] == sha)
+        })
+    };
+    for row in m["evidence_ranges"].as_array().into_iter().flatten() {
+        let Some(path) = row["path"]
+            .as_str()
+            .filter(|p| p.starts_with("01_Sources/Extracted/"))
+        else {
+            continue;
+        };
+        let sha = row["sha256"]
+            .as_str()
+            .context("Missing extraction digest")?;
+        if let std::collections::btree_map::Entry::Vacant(slot) = origins.entry((path, sha)) {
+            let origin = passages(w, path, sha)?.context("Missing extraction provenance")?;
+            ensure!(
+                pinned(path, sha) && pinned(&origin.asset, &origin.digest),
+                "Pin extracted text and archived source for {path}"
+            );
+            slot.insert(origin.lines);
+        }
+        require_passage(&origins[&(path, sha)], row)?;
+    }
+    Ok(())
+}
+
+pub(crate) struct Passages {
+    pub asset: String,
+    pub digest: String,
+    pub lines: Vec<[usize; 2]>,
+}
+pub(crate) fn passages(w: &Workspace, path: &str, sha: &str) -> Result<Option<Passages>> {
+    let Some(file) = path.strip_prefix("01_Sources/Extracted/") else {
+        return Ok(None);
+    };
+    let id = file.strip_suffix(".md").context("Invalid extraction")?;
+    let r = Records::for_edit(w)?;
+    let source = r.by_id(id)?;
+    ensure!(
+        source.kind == "source" && visible(&source.path),
+        "Invalid extraction owner"
+    );
+    let (asset, digest) = material_asset(source)?;
+    ensure!(
+        visible(asset)
+            && digest.len() == 64
+            && digest.bytes().all(|b| b.is_ascii_hexdigit())
+            && id == format!("SRC-{}", &digest[..16]),
+        "Unverified extraction identity"
+    );
+    crate::clarification::correction::ensure_current_source(w, asset)?;
+    let verified = if sources::document_archive(asset) {
+        archive_passages(w, asset, digest)?
+    } else {
+        let raw = sources::bytes(&w.path(asset)?, 50_000_000)?;
+        ensure!(hash(&raw) == digest, "Original source changed");
+        sources::verified_passages(w, source, &raw)?
+    };
+    ensure!(
+        verified.0 == path && verified.1 == sha,
+        "Extraction is stale"
+    );
+    Ok(Some(Passages {
+        asset: asset.into(),
+        digest: digest.into(),
+        lines: verified.2,
+    }))
+}
+
 /// The original is an integrity pin only. Require an unambiguous registered
 /// source and the current intake extraction before it can enter a draft.
 pub(crate) fn archive_extraction(
@@ -207,6 +334,14 @@ pub(crate) fn archive_extraction(
     asset: &str,
     digest: &str,
 ) -> Result<(String, String)> {
+    let (path, sha, _) = archive_passages(w, asset, digest)?;
+    Ok((path, sha))
+}
+fn archive_passages(
+    w: &Workspace,
+    asset: &str,
+    digest: &str,
+) -> Result<(String, String, Vec<[usize; 2]>)> {
     ensure!(
         visible(asset) && sources::document_archive(asset),
         "Invalid archive"
@@ -223,7 +358,7 @@ pub(crate) fn archive_extraction(
     );
     let raw = sources::bytes(&w.path(asset)?, 50_000_000)?;
     ensure!(hash(&raw) == digest, "Source hash mismatch: {asset}");
-    sources::verified_extraction(w, source, &raw)
+    sources::verified_passages(w, source, &raw)
 }
 
 pub fn list(w: &Workspace, args: &Value) -> Result<Value> {
@@ -262,10 +397,10 @@ pub fn list(w: &Workspace, args: &Value) -> Result<Value> {
             snapshot.is_none() && prefix.is_empty(),
             "Choose source_id before snapshot_id or prefix"
         );
-        return Ok(page(r.active.iter().filter(|d|matches!(d.kind.as_str(),"source"|"repository"))
+        return Ok(page(r.active.iter().filter(|d|d.kind=="source" || records::repository_key(d).is_ok())
             .map(|d|json!({"id":d.id,"kind":d.kind,"path":d.path,"title":d.title,"latest_snapshot":d.metadata.get("latest_snapshot"),"content_read":false})).collect(),offset as usize,limit as usize,"sources"));
     };
-    records::identifier(id)?;
+    records::lookup_id(id)?;
     let d = r.by_id(id)?;
     let mut files = vec![];
     let mut problems = vec![];
@@ -294,13 +429,7 @@ pub fn list(w: &Workspace, args: &Value) -> Result<Value> {
             }
         }
         "repository" => {
-            let rid = d.metadata["repo_id"]
-                .as_str()
-                .context("Repository has no repo_id")?;
-            ensure!(
-                id == format!("REPO-{rid}"),
-                "Repository record identity mismatch"
-            );
+            let rid = records::repository_key(d)?;
             let sid = snapshot
                 .or_else(|| d.metadata["latest_snapshot"].as_str())
                 .context("No captured snapshot; run pm sync with the registered repo_id first")?;
@@ -327,7 +456,7 @@ pub fn list(w: &Workspace, args: &Value) -> Result<Value> {
                 files.push(json!({"path":format!("03_Systems/Snapshots/{sid}/files/{path}"),"source_path":path,"kind":"snapshot_file","sha256":sha}));
             }
         }
-        _ => anyhow::bail!("Choose a source or repository ID from list_source_files"),
+        _ => anyhow::bail!("Choose a registered source or repository ID from the source inventory"),
     }
     files.retain(|f| {
         f["source_path"]

@@ -1,1 +1,1 @@
-Keep the existing questions open. Revise the draft to contain only independently supported facts and explicitly conditional work; do not repeat open questions or infer their answers.
+Keep the existing questions open. Revise the draft to contain only independently supported facts and explicitly conditional work; put each unknown decision on a separate line linked to its held Question. Keep supported claims separate and leave the answer open.

@@ -1,1 +1,3 @@
-{policy} For product criteria check the linked requirement and original evidence for each flow. Check for observable comparisons of values that must stay unchanged and evidence of prohibited side effects being absent. A shared REQ ID alone cannot justify a cross-flow expectation. Request revision for unsupported claims or missing observable checks that can be specified from supplied evidence. Do not require product tests for origin-only enablers.
+
+### Product AC and test cases
+Check each flow against its linked requirement and original evidence. A shared REQ ID alone cannot justify a cross-flow expectation. Require observable before/after comparisons for changes, invariants and prohibited side effects. Use wording for missing checks derivable from the evidence. Exclude origin-only enablers from product test obligations.

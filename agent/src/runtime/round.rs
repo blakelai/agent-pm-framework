@@ -373,7 +373,9 @@ impl Session {
         let mut next = self.clone();
         next.pending_withdrawal = None;
         (|| {
-            finish_round(w, &mut next, &deferred)?;
+            if !next.is_chat() {
+                finish_round(w, &mut next, &deferred)?;
+            }
             store.save(&next.id, &next)
         })()
         .with_context(|| {
@@ -410,7 +412,8 @@ impl Session {
         replies: &'a [RoundReply],
     ) -> Result<Vec<(&'a RoundReply, Document)>> {
         ensure!(
-            self.status == Status::WaitingClarification && self.pending.is_empty(),
+            self.status == Status::WaitingClarification
+                && (self.is_chat() || self.pending.is_empty()),
             "This clarification round has changed"
         );
         ensure!(
@@ -435,6 +438,14 @@ impl Session {
                     "Question changed: {}. Press F12 to review it.",
                     d.path
                 );
+                if let Some(index) = reply.selection {
+                    ensure!(
+                        !reply.withdraw
+                            && reply.answer.is_some()
+                            && self.answer_choices(&reply.path).get(index) == reply.answer.as_ref(),
+                        "Invalid selection"
+                    );
+                }
                 if reply.withdraw {
                     ensure!(
                         reply.answer.is_none() && clarification::can_withdraw(&d, &self.id, true),
@@ -503,6 +514,22 @@ impl Session {
             } else {
                 None
             };
+        if self.is_chat() {
+            for (r, _) in plan {
+                self.answer_chat(
+                    w,
+                    store,
+                    &r.path,
+                    match (r.selection, r.answer.as_deref(), r.withdraw) {
+                        (Some(i), _, _) => ChatAnswer::Selection(i),
+                        (_, Some(text), _) => ChatAnswer::Text(text),
+                        (_, _, true) => ChatAnswer::Decline,
+                        _ => ChatAnswer::Defer,
+                    },
+                )?;
+            }
+            return Ok(());
+        }
         let result = self.apply_round_answers(w, store, plan, &deferred);
         if let Some(progress) = progress {
             result.with_context(|| {
@@ -595,6 +622,7 @@ mod tests {
                 hash: records::read(&w, &q.path).unwrap().hash,
                 answer: Some(format!("Answer for {}", q.question)),
                 withdraw: false,
+                selection: None,
             })
             .collect();
         (dir, rt, s, replies)
@@ -721,6 +749,16 @@ mod tests {
             let mut ask = json!({"question":"What deadline applies?","existing_question":p,"body":"Still missing","blocking_scope":"records","affected_ids":["REQ-SCOPE"]});
             let same = rt.plan_questions(&restored, &ask).unwrap();
             assert!(same.questions.is_empty() && same.already_open.is_empty());
+            atomic_write(
+                &w.path(p).unwrap(),
+                format!("{before}\nChanged evidence.").as_bytes(),
+            )
+            .unwrap();
+            assert!(
+                rt.plan_questions(&restored, &ask)
+                    .is_err_and(|e| e.is::<clarification::InvalidQuestionScope>())
+            );
+            atomic_write(&w.path(p).unwrap(), before.as_bytes()).unwrap();
             ask.as_object_mut().unwrap().remove("existing_question");
             ask["question"] = json!("Which separate limit applies?");
             assert_eq!(
@@ -767,6 +805,111 @@ mod tests {
             assert!(records::read(w, &r.path).unwrap().metadata["answer_path"].is_null());
         }
     }
+    #[tokio::test]
+    async fn historical_unanswered_question_accepts_one_later_split() {
+        let (_dir, rt, mut session, replies) = round_fixture().await;
+        let w = &rt.workspace;
+        let store = &rt.store;
+        let q = &replies[1].path;
+        rt.answer(&mut session, &replies[0].path, "The buyer.")
+            .unwrap();
+        session
+            .stage_decision(w, &replies[0].path, "The buyer.")
+            .unwrap();
+        let preview = session.finish_grilling(w, store, None).unwrap();
+        session
+            .finish_grilling(w, store, preview.split_whitespace().last())
+            .unwrap();
+        rt.answer(&mut session, q, "Before launch.").unwrap();
+        session
+            .stage_partial(w, q, "Before launch.", "Exact date")
+            .unwrap();
+        let preview = session.finish_grilling(w, store, None).unwrap();
+        session
+            .finish_grilling(w, store, preview.split_whitespace().last())
+            .unwrap();
+        rt.answer(&mut session, q, "Before launch.").unwrap();
+        assert!(
+            session
+                .stage_partial(w, q, "Before launch.", "Exact date")
+                .is_err()
+        );
+        let sibling = &session.questions[2].path.clone();
+        let original = w.read(sibling).unwrap();
+        rt.answer(&mut session, q, "June 1").unwrap();
+        session.stage_decision(w, q, "June 1").unwrap();
+        let final_preview = session.finish_grilling(w, store, None).unwrap();
+        assert_eq!(final_preview.matches("<!-- decision:").count(), 1);
+        session
+            .finish_grilling(w, store, final_preview.split_whitespace().last())
+            .unwrap();
+        assert!(session.held_remainder(q).is_none());
+        assert!(session.questions.iter().all(|item| item.resolved));
+        assert_eq!(session.questions.len(), 3);
+        assert_eq!(w.read(sibling).unwrap(), original);
+    }
+
+    #[tokio::test]
+    async fn partial_confirmation_recovers_one_sibling_and_keeps_original_open() {
+        for boundary in 0..=1 {
+            let (_dir, rt, mut session, mut replies) = round_fixture().await;
+            let w = &rt.workspace;
+            let store = &rt.store;
+            let src = "01_Sources/Assets/reviewed.md";
+            atomic_write(&w.path(src).unwrap(), b"Input").unwrap();
+            let path = &replies[1].path;
+            let (mut meta, body) = parse_note(&w.read(path).unwrap()).unwrap();
+            let (archive, sha, text) = crate::session_contract::import_docx(w, "EVD-ROUND").await;
+            let archive_path = w.path(&archive).unwrap();
+            let original = std::fs::read(&archive_path).unwrap();
+            // One existing target named by both ID and path, plus a
+            // planned document. Recovery must preserve both declarations.
+            meta["affected_paths"] =
+                json!(["04_Requirements/SCOPE.md", "09_Operations/PLAN-NEW.md"]);
+            meta["reviewed_sources"] = json!({(src):hash(b"Input"),(text.clone()):hash(w.read(&text).unwrap().as_bytes())});
+            meta["reviewed_archives"] = json!({(archive):sha});
+            let updated = note(meta, &body).unwrap();
+            atomic_write(&w.path(path).unwrap(), updated.as_bytes()).unwrap();
+            replies[1].hash = hash(updated.as_bytes());
+            session.submit_round(w, store, &replies).unwrap();
+            let q = &replies[1].path;
+            let before = w.read(q).unwrap();
+            session
+                .stage_partial(w, q, "Before launch.", "Exact date")
+                .unwrap();
+            assert!(session.stage_decision(w, q, "Everything settled.").is_err());
+            let preview = session.finish_grilling(w, store, None).unwrap();
+            let token = preview.split_whitespace().last().unwrap();
+            session
+                .publish_grilling(w, store, Some(token), |i| {
+                    ensure!(i != boundary, "interrupted");
+                    Ok(())
+                })
+                .unwrap_err();
+            let mut reopened: Session = store.load(&session.id).unwrap();
+            atomic_write(&w.path(src).unwrap(), b"Changed").unwrap();
+            assert!(reopened.finish_grilling(w, store, Some(token)).is_err());
+            atomic_write(&w.path(src).unwrap(), b"Input").unwrap();
+            atomic_write(&archive_path, b"Changed").unwrap();
+            assert!(reopened.finish_grilling(w, store, Some(token)).is_err());
+            atomic_write(&archive_path, &original).unwrap();
+            for _ in 0..2 {
+                reopened.finish_grilling(w, store, Some(token)).unwrap();
+                assert_eq!(reopened.questions.len(), 3);
+                assert!(reopened.questions[2].resolved);
+                let sibling = records::read(w, &reopened.questions[2].path).unwrap();
+                assert!(
+                    clarification::same_question_scope(
+                        &sibling.metadata,
+                        &records::read(w, q).unwrap().metadata
+                    )
+                    .unwrap()
+                );
+                assert_eq!(w.read(q).unwrap(), before);
+            }
+        }
+    }
+
     #[tokio::test]
     async fn phase_confirmation_survives_interruption_at_each_publication_boundary() {
         for boundary in 0..=2 {

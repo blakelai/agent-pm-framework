@@ -17,24 +17,34 @@ use std::{
 };
 use tokio_util::sync::CancellationToken;
 
-#[derive(Args)]
+#[derive(Args, Clone)]
 #[command(group(clap::ArgGroup::new("input").args(["prompt", "images"]).multiple(true)))]
 pub struct ChatArgs {
     prompt: Option<String>,
+    /// Submit one native read or write_draft JSON request. Use - for stdin. Writes require review and exact preview confirmation.
+    #[arg(long,requires="json",conflicts_with_all=["prompt","images","skills","steer_stdin","inspect","respond","approve","deny","reconcile","answer","review_source","apply_draft","discard_pending","independent"])]
+    submit: Option<String>,
+    #[arg(long,requires="session",conflicts_with_all=["prompt","images","skills","steer_stdin","inspect"],help="Reply to the exact saved interaction with JSON {id,response}")]
+    respond: Option<String>,
+    #[arg(long,requires_all=["session","json"],conflicts_with_all=["prompt","images","skills","steer_stdin","confirm_provider"],help="Inspect the saved interaction and latest receipt offline")]
+    inspect: bool,
     #[arg(help = msg!(help.list_published_targets_with_list_or))]
     #[arg(long,num_args=1..=3,value_name="ACTION",requires="session",conflicts_with_all=["prompt","images","approve","deny","answer","apply_draft","finish_grilling","exclude_question","discard_pending","recover_questions","reconcile","independent","steer_stdin","skills","review_source"])]
+    #[arg(hide = true)]
     decision_draft: Vec<String>,
     #[arg(help = msg!(help.review_the_phase_conclusion_or_supply))]
     #[arg(long, num_args=0..=1, default_missing_value="preview", requires="session",conflicts_with_all=["prompt","answer","images","approve","deny","apply_draft","discard_pending","recover_questions","reconcile","independent","steer_stdin","json","confirm_provider","skills"])]
+    #[arg(hide = true)]
     finish_grilling: Option<String>,
     #[arg(help = msg!(help.skip_one_unanswered_question_outside_this))]
     #[arg(long,requires="session",conflicts_with_all=["prompt","images","approve","deny","answer","apply_draft","finish_grilling","discard_pending","recover_questions","reconcile","independent","steer_stdin","json","confirm_provider","skills"])]
+    #[arg(hide = true)]
     exclude_question: Option<String>,
     #[arg(help = msg!(help.attach_a_local_png_or_jpeg))]
     #[arg(long = "image", value_name = "PATH", conflicts_with_all = ["approve", "apply_draft", "deny", "discard_pending", "reconcile", "independent"])]
     images: Vec<String>,
-    #[arg(long, default_value = "workflow")]
-    stage: String,
+    #[arg(long, hide = true)]
+    stage: Option<String>,
     #[arg(long = "skill")]
     skills: Vec<String>,
     #[arg(long)]
@@ -43,34 +53,44 @@ pub struct ChatArgs {
     #[arg(long, requires = "session", conflicts_with_all = ["deny", "discard_pending"])]
     confirm_provider: Option<String>,
     #[arg(long, conflicts_with = "deny")]
+    #[arg(hide = true)]
     approve: bool,
     #[arg(help = msg!(help.pause_before_each_reviewed_draft_in))]
     #[arg(long, requires = "prompt", conflicts_with = "answer")]
     preview_drafts: bool,
     #[arg(help = msg!(help.confirm_the_exact_draft_preview_shown))]
     #[arg(long, requires = "session", conflicts_with_all = ["prompt", "approve", "deny", "reconcile", "independent", "answer", "skills"])]
+    #[arg(hide = true)]
     apply_draft: Option<String>,
     #[arg(long)]
+    #[arg(hide = true)]
     deny: bool,
     #[arg(help = msg!(help.discard_undispatched_tools_and_previews_so))]
     #[arg(long, requires = "session", conflicts_with_all = ["prompt", "approve", "apply_draft", "deny", "reconcile", "independent", "answer", "skills", "steer_stdin"])]
+    #[arg(hide = true)]
     discard_pending: bool,
     #[arg(help = msg!(help.verify_and_restore_the_original_pending))]
     #[arg(long, requires="session", conflicts_with_all=["prompt","images","approve","apply_draft","deny","discard_pending","reconcile","independent","answer","skills","steer_stdin","confirm_provider"])]
+    #[arg(hide = true)]
     recover_questions: bool,
     #[arg(long)]
+    #[arg(hide = true)]
     reconcile: Option<String>,
     #[arg(help = msg!(help.review_one_stale_split_estimate_pbi))]
     #[arg(long,requires="session",conflicts_with_all=["prompt","images","approve","deny","answer","apply_draft","finish_grilling","exclude_question","discard_pending","recover_questions","reconcile","independent","steer_stdin","json","confirm_provider","skills"])]
+    #[arg(hide = true)]
     review_source: Option<String>,
     #[arg(help = msg!(help.accept_the_exact_reviewed_pins_and))]
     #[arg(long, requires = "review_source")]
+    #[arg(hide = true)]
     accept_source: Option<String>,
     #[arg(help = msg!(help.continue_evidence_backed_independent_work_without))]
     #[arg(long, requires = "session", conflicts_with_all = ["prompt", "answer", "approve", "deny", "reconcile"])]
+    #[arg(hide = true)]
     independent: bool,
     #[arg(help = msg!(help.associate_the_message_with_this_question))]
     #[arg(long, requires_all = ["session", "input"], conflicts_with_all = ["approve", "deny", "reconcile"])]
+    #[arg(hide = true)]
     answer: Option<String>,
     #[arg(help = msg!(help.stream_versioned_execution_events_as_json))]
     #[arg(long)]
@@ -107,6 +127,53 @@ async fn run_chat(
     let config = config.unwrap_or(&default_config);
     let lock = WorkspaceLock::acquire(&workspace)?;
 
+    use pm_agent::runtime::{Action, ChatAnswer};
+    let mut args = args.clone();
+    let mut input = None;
+    if let Some(id) = &args.session {
+        let store = Store::open(&workspace.path(".pm-agent/runtime.sqlite3")?)?;
+        let mut saved: Session = store.load(id)?;
+        saved.inspect_interruption(&store)?;
+        if saved.is_chat() {
+            ensure!(
+                !args.approve
+                    && !args.deny
+                    && args.answer.is_none()
+                    && args.apply_draft.is_none()
+                    && !args.discard_pending
+                    && !args.recover_questions
+                    && args.reconcile.is_none()
+                    && args.stage.is_none()
+                    && args.finish_grilling.is_none()
+                    && args.exclude_question.is_none()
+                    && args.review_source.is_none()
+                    && args.decision_draft.is_empty()
+                    && !args.independent,
+                "Legacy action unavailable. Use --inspect --json and --respond with the exact interaction ID."
+            );
+        }
+        if args.inspect {
+            let stream = json.as_mut().context("Inspection requires JSON")?;
+            stream.start(&saved)?;
+            stream.finish(&workspace, &saved)?;
+            return Ok(0);
+        }
+        if let Some(raw) = &args.respond {
+            match saved.check_response(serde_json::from_str(raw)?)? {
+                Action::Approve {} => {
+                    if let Some(p) = saved.draft_preview {
+                        args.apply_draft = Some(p.id)
+                    } else {
+                        args.approve = true
+                    }
+                }
+                Action::Deny {} => args.deny = true,
+                Action::Discard {} => args.discard_pending = true,
+                Action::Reconcile { outcome } => args.reconcile = Some(outcome),
+                reply => input = Some(reply),
+            }
+        }
+    }
     if args.decision_draft == ["list"] {
         let store = Store::open(&workspace.path(".pm-agent/runtime.sqlite3")?)?;
         let saved: Session = store.load(
@@ -257,6 +324,7 @@ async fn run_chat(
     if let (Some(id), Some(observed)) = (&args.session, &args.reconcile) {
         let store = Store::open(&workspace.path(".pm-agent/runtime.sqlite3")?)?;
         let mut saved: Session = store.load(id)?;
+        saved.inspect_interruption(&store)?;
         if saved.discard_after_reconcile.is_some() {
             ensure!(
                 args.prompt.is_none()
@@ -283,7 +351,9 @@ async fn run_chat(
 
     // A saved pause can be inspected with JSON without loading provider or MCP configuration.
     if let Some(stream) = json
+        && input.is_none()
         && args.decision_draft.is_empty()
+        && args.submit.is_none()
         && args.prompt.is_none()
         && args.images.is_empty()
         && !args.approve
@@ -295,7 +365,12 @@ async fn run_chat(
         && let Some(id) = &args.session
     {
         let store = Store::open(&workspace.path(".pm-agent/runtime.sqlite3")?)?;
-        let saved: Session = store.load(id)?;
+        let mut saved: Session = store.load(id)?;
+        let original = saved.status;
+        saved.inspect_interruption(&store)?;
+        if original != saved.status && saved.status == Status::NeedsReconciliation {
+            store.save(id, &saved)?;
+        }
         if matches!(
             saved.status,
             Status::WaitingClarification
@@ -313,8 +388,18 @@ async fn run_chat(
     let store = Store::open(&workspace.path(".pm-agent/runtime.sqlite3")?)?;
     let mut session = match &args.session {
         Some(id) => store.load::<Session>(id)?,
-        None => Session::new(&config, &args.stage)?,
+        None => {
+            ensure!(args.stage.is_none(), "Select a Skill instead of a stage");
+            Session::chat(&config)?
+        }
     };
+    session.inspect_interruption(&store)?;
+    if session.is_chat() {
+        ensure!(
+            args.decision_draft.is_empty() && !args.independent,
+            "Legacy session control"
+        );
+    }
     if let Some(stream) = json {
         stream.start(&session)?;
     }
@@ -346,12 +431,7 @@ async fn run_chat(
             session.pending.is_empty(),
             msg!(chat_cli.cannot_change_skills_while_a_tool)
         );
-        pm_agent::skills::Catalog::discover(&runtime.workspace)?.resolve(&args.skills)?;
-        for name in &args.skills {
-            if !session.selected_skills.contains(name) {
-                session.selected_skills.push(name.clone());
-            }
-        }
+        session.select_skills(&runtime.workspace, &args.skills)?;
     }
     let approved = if args.approve {
         let approved = session.pending.first().map(|c| c.local_id().to_owned());
@@ -366,13 +446,29 @@ async fn run_chat(
     if let Some(result) = &args.reconcile {
         runtime.reconcile(&mut session, result)?;
     }
-    if !args.decision_draft.is_empty() {
+    if let Some(reply) = &input {
+        let (question, answer) = match reply {
+            Action::Text { question, text } => (question, ChatAnswer::Text(text)),
+            Action::Selection { question, index } => (question, ChatAnswer::Selection(*index)),
+            Action::Defer { question } => (question, ChatAnswer::Defer),
+            Action::Decline { question } => (question, ChatAnswer::Decline),
+            _ => unreachable!(),
+        };
+        session.answer_chat(&runtime.workspace, &runtime.store, question, answer)?;
+    } else if !args.decision_draft.is_empty() {
         let [action, id, path] = args.decision_draft.as_slice() else {
             anyhow::bail!(msg!(chat_cli.select_exactly_one_decision_draft));
         };
         runtime.decision_draft(&mut session, action, id, path)?;
     } else if args.independent {
         runtime.continue_independent(&mut session)?;
+    } else if let Some(input) = &args.submit {
+        let request = if input == "-" {
+            serde_json::from_reader(std::io::stdin().lock())?
+        } else {
+            serde_json::from_str(input)?
+        };
+        runtime.submit_document(&mut session, request)?;
     } else if args.prompt.is_some() || !images.is_empty() {
         let prompt = args.prompt.as_deref().unwrap_or_default();
         if let Some(id) = &args.answer {
@@ -391,7 +487,8 @@ async fn run_chat(
         session.request_continue();
     }
 
-    if !(args.approve && session.status == Status::WaitingApproval
+    if !(session.is_chat() && session.status == Status::WaitingClarification
+        || args.approve && session.status == Status::WaitingApproval
         || session.status == Status::WaitingDraftReview)
     {
         stream_run(
@@ -545,7 +642,13 @@ fn print_event(
 }
 
 fn print_session(workspace: &Workspace, session: &Session) -> Result<()> {
-    if session.status == Status::WaitingDraftReview {
+    if let Some(request) = session.interaction() {
+        eprintln!(
+            "--respond {{\"id\":\"{}\",\"response\":...}}\n{}",
+            request.id,
+            serde_json::to_string_pretty(&request)?
+        );
+    } else if session.status == Status::WaitingDraftReview {
         let preview = session
             .draft_preview
             .as_ref()
@@ -563,10 +666,14 @@ fn print_session(workspace: &Workspace, session: &Session) -> Result<()> {
         msg!(fmt chat_cli.session_state_resume_pm_agent_vault),
         session.id, session.status, session.id
     );
-    if let Some(summary) = session
-        .continuation(workspace)?
-        .and_then(|result| result.summary())
-    {
+    if let Some(check) = session.handoff_summary(workspace) {
+        eprintln!("{check}");
+    }
+    let (continuation, receipts) = session.continuation_and_receipts(workspace)?;
+    if let Some(warning) = session.receipt_warning(workspace, &receipts) {
+        eprintln!("{warning}");
+    }
+    if let Some(summary) = continuation.and_then(|result| result.summary()) {
         eprintln!("{}", pm_agent::diagnostics::readable(&summary));
     }
     if let Some(goal) = &session.goal {

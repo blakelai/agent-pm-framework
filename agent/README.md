@@ -51,7 +51,7 @@ To request a reasoning effort, add `reasoning_effort = "high"` to the chosen `[p
 
 ```sh
 agent/target/debug/pm-agent --vault . doctor
-agent/target/debug/pm-agent --vault . chat --stage prd "Review the supplied sources and ask about missing requirements."
+agent/target/debug/pm-agent --vault . chat --skill pm-prd "Review the supplied sources and ask about missing requirements."
 ```
 
 [Explicit provider probes](Provider-Probes.md) are available through `probe` / `probe --last` in the CLI and `/probe` / `/probe last` in Chat. They test completed SSE text, one synthetic function call and a tool-result receipt, with service-reported usage. An explicit run sends at most three synthetic requests and may incur service charges; saved observations are private and bound to the selected configuration.
@@ -67,6 +67,18 @@ Set the top-level `response_language = "zh-TW"` in `.pm-agent/config.toml` (befo
 In TUI Chat, use `/language` to inspect the current selection, or type `/language ` and select a suggested language with arrows and Tab/Enter. `/language TAG` accepts other language tags; `/language auto` returns to automatic replies. Select before sending the first message, or use `/new` first. This selection applies to subsequent new sessions until the TUI exits; edit the configuration for a persistent default. Local language selection sends no model request.
 
 New sessions save the selected language and include its instruction in the initial system prompt for either provider protocol. Resumed sessions retain that selection even after the configuration changes; legacy sessions without it retain automatic replies. The language is a default: an explicit request in the conversation can ask for another reply language. Project documents still follow `document_language`, operational records remain English, and original quotations and identifiers are preserved.
+
+## Ordinary Chat
+
+Start with a normal question or describe the work. No special checklist syntax is interpreted. The model may keep an advisory plan across turns. Only your instructions can change scope or acceptance criteria. Review saved receipts to verify actual effects.
+
+The [Chat tool contract](Architecture-Decisions/Chat-Tool-Contract.md) defines the seven built-ins and configured MCP boundary. F12 opens pending questions. F8 cycles through options and free text. Ctrl+D defers, Ctrl+U marks withdrawal and Ctrl+S submits. F7 opens questionnaire, withdrawal, correction and recovery actions. Literal numbers and slash-prefixed text stay literal.
+
+Review the proposed summary alongside the original answers, affected paths and open remainder. One summary may combine multiple answers. Deny an unsupported interpretation and ask for a revision without answering again. Only confirmation publishes the exact summary. Applying it to drafts is separate. For one PBI, answer with `/expected-days 3` as text. Publication retains the exact question and exclusions. A subset estimate leaves whole-package effort, bounds, QA and sibling estimates open.
+
+An advisory plan has a 64 KiB serialized limit. Oversized saved checklists are omitted from model context and can be replaced without clearing instructions. Controlled drafts and PBIs must omit `workflow_status`. Removing an obsolete draft marker alone preserves the design version and records a metadata repair without a semantic verdict. Continue to use governed procedures for actual state transitions.
+
+Older saved sessions and explicit CLI Goals retain their original execution contract, including restrictions, receipts and recovery commands. Use a separate session for new Chat. Do not edit stored operations or copy permissions between sessions.
 
 ## Use the terminal workbench
 
@@ -138,40 +150,35 @@ The planning view filters PBIs by iteration and shows supplied allocations, capa
 
 The [delivery views](Delivery-Workflows.md) show current workflow checks and missing inputs. N creates a draft in the selected workflow; E edits it through the same review/save controls. UAT uses approved requirement versions and actual tests, release requires matching UAT and operational evidence, and benefit measurements preserve supplied baselines and observation windows. Recorded outcomes remain historical; these screens do not approve or deploy automatically.
 
+**Benefit dates.** The project has no configured business time zone for date-only observation windows. The editor compares release and measurement as instants. For calendar checks it uses the offset supplied in `measured_at`, including when converting the release date. Enter the offset used for the observation window. For a window ending October 5, `2026-10-05T00:30:00+08:00` meets the end date while `2026-10-04T16:30:00Z` falls on October 4. They represent the same instant. A project-wide calendar rule remains unspecified.
+
 | Command | Purpose |
 |---|---|
-| `/skills`, `/skills clear` | Select project Skills / clear additional selections |
+| `/skills`, `/skills clear` | Select project Skills / disable methods for this conversation |
 | `/probe [PROFILE]`, `/probe last [PROFILE]` | Explicit synthetic provider check / local observation replay; leaves the current Agent session unchanged |
 | `/language [TAG or auto]` | Inspect or select the reply language for new sessions in this TUI |
 | `/status` | Full session, active selection and service-reported usage details |
 | `/budget` | Current operator limits and cumulative session observations; local query without a model request |
 | `/search text` | Search current authored notes by literal text. Use `--scope history` or `--scope runs` for history, `--context` and `--type` to narrow results, and `--offset` / `--limit` to page. `/search` clears the filter. [Catalog and CLI examples](Automatic-Refresh.md#searching-a-large-vault) |
-| `/stage prd` | Select a workflow capability before starting a session |
 | `/pm plan` | Recalculate a staffing forecast from recorded inputs |
 | `/pm validate`, `/pm coverage`, `/pm status` | Generate and display actual PM reports |
 | `/pm delivery` | Read current delivery records and missing gate inputs without writing a report |
 | `/pm inspect ID` | Read downstream reference chains; add `--baseline BASE-ID` or `--source` for an explicit comparison |
 | `/pm questions` | Read recorded question scopes and current blockers without a report or model |
 | `/pm materials [SRC-ID]` | Read the material catalog or explicitly inspect original/extraction/evidence without a model |
-| `/answer QUESTION-ID TEXT` | Associate actual input with one open question; resume its originating session first |
-| `/questionnaire export PATH`, `/questionnaire import PATH` | Edit the current clarification round as Markdown and review the answers in Chat. [Questionnaire workflow](Clarification.md#edit-a-markdown-questionnaire) |
-| `/decision-draft` | List this Chat’s pending draft operations and explain unavailable targets. |
-| `/decision-draft ACTION QUESTION_ID DRAFT_PATH` | Preview one draft using a published decision. Choose `create`, `revise` or `revise-only`. |
-| `/continue-independent` | Resume supported independent work; pending questions stay open |
-| `/session` or `/sessions` | List saved conversations with full IDs and UTC update times |
+| F12, F7 in Chat | Answer questions, export or import a questionnaire, correct captured replies and review withdrawal |
+| `/sessions` | List saved conversations with full IDs and UTC update times |
 | `/resume [ID]` | Choose a saved conversation or load it directly by ID |
 | `/delete-session ID` | Review deletion of a saved conversation. [Keyboard, mouse and shell commands](Interaction.md#saved-chat-sessions) |
-| `/force-withdraw-question PATH` | Review forced withdrawal of one blocking question. [Question recovery](Clarification.md#force-withdraw-a-blocking-question) |
 | `/rewind` | Select an earlier user message, edit it and start a conversation branch |
 | `/continue` | Explicitly continue a failed, cancelled, completed or limit-paused turn; current limits are checked again |
 | `/steer TEXT` | Send a text correction to the active Chat turn |
-| `/approve`, `/deny` | Legacy aliases for allowing once / denying and stopping the pending response |
-| `/discard-pending` | Clear undispatched tools and stale previews before planning again |
-| `/reconcile actual outcome` | Record what happened to an interrupted operation without repeating it |
+| Approval picker | Review the exact operation and allow once or deny |
+| F7 recovery | Inspect an interrupted operation, reconcile observed effects or discard undispatched work |
 | `/new` | Start a separate session, retaining the previous one |
-| `/exit`, `/quit` | Exit Chat, waiting for active work to stop and record its outcome |
+| `/exit` | Exit after active work has stopped |
 
-Stages are `workflow`, `intake`, `system`, `language`, `brd`, `prd`, `backlog`, `estimate` and `review`. The stage provides a default Skill and Playbook. Select [project Skills](Skills.md) for a specific task with a leading `$skill-name` or CLI `chat --skill NAME`; use `pm-agent --vault . skills` to inspect the catalog. In Chat, quote a `/pm` argument containing spaces as a JSON string, for example `/pm ingest "00_Inbox/classroom brief.md"`. You can also type `@` in a file-argument position and select a path from the file picker; it inserts the path in the format that command expects. Do not send secrets through either interface.
+Chat starts with pm-workflow and can select a specialist through read. Pin [project Skills](Skills.md) with leading `$skill` tokens or CLI `--skill` options. Explicit selection replaces prior choices. Follow-ups keep them. Use `/skills clear` to disable all methods until explicit selection or a new session.
 
 ## Built-in project operations
 
@@ -195,7 +202,7 @@ In Markdown tables, escape the Wiki link alias separator as `\|`. In note bodies
 
 Native source ingestion preserves original bytes and generates project-language wrappers. PDF pages, slide numbers and document text remain linked to the original; encryption, malformed input and extraction failures remain visible. Snapshot synchronization reads only registered roots, preserves OpenWiki Claims files without claiming official validation, and verifies immutable snapshot hashes before reuse or evidence capture. Language catalogs remain in the project's `tools/locales` directory and are checked against the compiled English key/placeholder contract.
 
-The read-only Agent tool `list_source_files` lists registered IDs, then actual original/extraction or captured Wiki/code paths with hashes. It supports bounded pages, path prefixes and explicit snapshot versions; it never reads a live repository or grants content-review status. Follow returned paths with `read_document` before making claims. Named application guides are also readable; application code, configuration and arbitrary sibling files remain outside knowledge scope. See [source discovery](../tools/README.md#agent-source-discovery).
+In new Chat use `search` with source scope and `read` with the returned locator. The legacy read-only Agent tool `list_source_files` lists registered IDs, then actual original/extraction or captured Wiki/code paths with hashes. It supports bounded pages, path prefixes and explicit snapshot versions; it never reads a live repository or grants content-review status. Follow returned paths with `read_document` before making claims. Named application guides are also readable; application code, configuration and arbitrary sibling files remain outside knowledge scope. See [source discovery](../tools/README.md#agent-source-discovery).
 
 OKF export stages a fresh v0.3 bundle and validates it before publication. Regenerating the index retains the working index's bundle metadata and declares `okf_version: "0.3"`. Raw Markdown attachments keep exact bytes with a `.txt` suffix, and the exporter remaps known path fields that point to those files. Native Skills become typed knowledge concepts. `okf-check` skips dot-paths and symlinks and warns about ordinary Markdown without a concept type. `validate` applies the Vault's stricter authoring and traceability rules.
 
@@ -216,7 +223,9 @@ O/M/P effort, availability and dates must be supplied. Unknown capacity is not z
 
 ## Tool approval choices
 
-When a tool needs permission, Chat replaces the text composer with an approval picker showing the action, reason, arguments preview and reusable scope. The unsent text, cursor and image attachments are retained. Use Up/Down or 1–4 to select, then Enter to confirm; clicking an option also confirms it. Page Up/Down and Ctrl+T remain available for reading the full request in the transcript, and F2 can temporarily return to Browse.
+In ordinary Chat, permission applies once to the exact pending operation. Choose Allow once or Deny and stop. The additional reusable choices below apply to older sessions.
+
+When a legacy tool needs permission, Chat replaces the text composer with an approval picker showing the action, reason, arguments preview and reusable scope. The unsent text, cursor and image attachments are retained. Use Up/Down or 1–4 to select, then Enter to confirm; clicking an option also confirms it. Page Up/Down and Ctrl+T remain available for reading the full request in the transcript, and F2 can temporarily return to Browse.
 
 1. **Allow once** authorizes only the current call.
 2. **Allow for this conversation** authorizes later calls to this tool, including different arguments, in the same saved conversation. The permission survives resuming that conversation; `/new` starts without those conversation permissions.
@@ -235,14 +244,14 @@ Chat saves authorized BRD, PRD, requirement, PBI, test case and delivery plan dr
 
 Adding, moving or clearing a Sprint assignment always requires a confirmed preview. Editing other content with the same assignment still requires an eligible work item.
 
-Use `chat --preview-drafts "Draft the requirements"` or start the task with `[preview-drafts]` in the terminal to require confirmation for each write. For an active Goal this choice applies to all follow-ups and resumptions until you clear the Goal or start a new task after completion. Without a Goal, a new ordinary prompt starts a separate task. Confirming or discarding one preview never approves the next write. For a single proposal the author can request a preview with `preview: true` on `write_draft`. Review the proposed changes, cited evidence and open questions in the transcript, then choose **Apply reviewed draft** or **Discard and stop**. The CLI prints the same preview and its ID. Reopen it with `chat --session ID`, apply it with `chat --session ID --apply-draft PREVIEW_ID`, or discard it with `chat --session ID --deny`. Changes to the target, evidence or applicable baseline require a fresh preview. [Terminal draft review](Interaction.md#draft-review)
+Use `chat --preview-drafts "Draft the requirements"` or start with `[preview-drafts]` in the terminal. Review the changes, evidence and open questions. Apply or discard this one preview in the picker or respond using its interaction ID. Changes to the target, evidence or applicable baseline require fresh review. [Terminal draft review](Interaction.md#draft-review)
 
 ## Stream Chat execution events
 
 Use `chat --json` to consume execution events as newline-delimited JSON on stdout. Each line includes `schema_version` (currently `2`), `type`, `session_id`, `turn_id`, and `sequence`. Read `schema_version` from the first line before decoding the event payloads. Every line in an invocation uses the same version. A turn identifies one CLI invocation. Resuming keeps the session ID and starts a new turn with sequence `1`. A startup failure before the application loads or creates a session uses a null session ID. Command-line parsing errors appear on stderr.
 
 ```sh
-pm-agent --vault /path/to/vault chat --json --stage prd "Review the supplied scope."
+pm-agent --vault /path/to/vault chat --json --skill pm-prd "Review the supplied scope."
 pm-agent --vault /path/to/vault chat --json --session SESSION_ID
 ```
 
@@ -261,11 +270,24 @@ pm-agent --vault /path/to/vault chat --json --session SESSION_ID
 
 For Responses, terminal assistant text determines the saved answer. Explicit final answers take precedence over unlabelled messages. Commentary remains visible in history and does not count as a final answer. When the provider omits all terminal text parts, the streamed text remains the fallback. Matching item and content indexes allow appending a missing suffix or later parts. Missing coordinates use the available fields and an exact prefix match. Conflicting text or ordering produces a replacement for the current request, shown as a labelled correction on append-only displays.
 
-Use `turn.finished.status` to branch on `completed`, `failed`, `cancelled`, `limit_reached`, `waiting_clarification`, `waiting_approval`, `waiting_draft_review`, or `needs_reconciliation`. The pending object identifies the question paths, tool call, or exact draft preview for the associated pause. Reopening a saved clarification, approval, draft review, or reconciliation pause with a bare `--session ID` in JSON mode shows the saved state locally. Supply the corresponding `--answer`, `--approve`, `--apply-draft`, or `--reconcile` option to continue.
+Use `chat --json --session ID --inspect` for an offline snapshot, including after a restart. Check `turn.finished.status`, the existing `pending` object, the current `interaction` and latest ledger `receipt` where available. Match the receipt by operation ID. A previous result does not prove the next operation ran.
+
+Supply the current interaction ID and generated Question path from the event. Examples below are alternatives for different requests.
+
+```sh
+pm-agent --vault PATH chat --json --session ID --respond '{"id":"REQUEST","response":{"action":"text","question":"07_Decisions/QUESTION-ID.md","text":"/defer"}}'
+pm-agent --vault PATH chat --json --session ID --respond '{"id":"REQUEST","response":{"action":"selection","question":"07_Decisions/QUESTION-ID.md","index":0}}'
+pm-agent --vault PATH chat --json --session ID --respond '{"id":"REQUEST","response":{"action":"approve"}}'
+pm-agent --vault PATH chat --json --session ID --respond '{"id":"REQUEST","response":{"action":"reconcile","outcome":"Observed the saved file"}}'
+```
+
+Text is literal. Selection uses a zero-based index. For `defer` or `decline`, send just the action and question. Confirmations accept `approve` or `deny`. Use `discard` only for undispatched work. An answer, approval or reconciliation can continue model execution. Inspect the new ID after each reply. Old switches such as `--approve` apply to legacy sessions only.
 
 `run` is the path of the available session Run. Artifact entries carry `kind`, a Vault-relative `path`, and the SHA-256 reported by the tool when available. They include saved drafts, question records, reports, work packets, and baseline manifests. A `result_recorded` tool event can carry a failing command exit code. The CLI exits `1` for invocation errors and `2` for a failed, interrupted, limited, or unreconciled execution. Completed runs and ordinary pauses exit `0`. Explicit denial and completed discard actions also exit `0` with status `cancelled`.
 
 ### Inspect the current task
+
+**Legacy sessions and explicit Goals only.** The task, selected revision, delivery order and continuation diagnostics through the next three subsections describe saved pre-contract work.
 
 Use `goal status --session ID --json` offline or `/goal` in Chat. Schema 2 also includes optional fields on `turn.finished`. Keep using the existing execution status and pending item for recovery.
 
@@ -273,12 +295,16 @@ Use `goal status --session ID --json` offline or `/goal` in Chat. Schema 2 also 
 | --- | --- |
 | `turn_result` | `reply`, `empty`, `refused`, `error`, `interrupted`, `paused` or `tool_completed` for a selected write ending without a model reply. A legacy session can lack an operation boundary. |
 | `task` | The current `id`, `kind`, operator `objective`, `state` and draft evidence. Treat this output as sensitive because it includes the original request. |
-| `task.state` | `active`, `waiting_for_answer`, `waiting_for_confirmation`, `blocked`, `suspended`, `recoverable` or `done`. A recoverable operation can still require manual reconciliation. |
+| `task.state` | `active`, `waiting_for_answer`, `waiting_for_confirmation`, `blocked`, `suspended`, `recoverable`, `model_assessed` or `done`. A recoverable operation can still require manual reconciliation. |
 | `task.artifacts` | Per-path evidence. `pending` has no verified save, `saved` matches a native receipt, `stale` has lost its match, and `reflected` requires the reviewed applied unit for the selected decision at the current hash. Formal approval is outside these states. |
 
-An ordinary message starts a `chat` task unless an explicit Goal is active. Answers, steering and manual continuation keep the objective. Steering corrects the work in flight and can supersede a selection. Use the existing discard or reconciliation commands for outstanding calls before switching work. An ordinary request has no machine-checkable completion criteria. It can show verified saves across turns without claiming completion.
+Ask for the work in ordinary language. For example, “Prepare the business requirements for receipt printing, then draft the product requirements.” In interactive Chat the author can call `create_task` to bind the full request to its Chat ID and list required draft kinds. An ordinary question can end with a reply alone. A Chat projection without a delegated plan can still show saves.
 
-A `goal` keeps its exact scope across messages until it completes or you explicitly clear it. Clear it or start a separate session for unrelated work. Only the requested current draft receipts, any required validation and the existing clarification checks can complete it. A `decision_draft` identifies a single explicit selection across preview, reopen and confirmation. A saved draft can still need adoption. Use `/decision-draft` for a fresh selection. Continue preserves an unfinished [selected operation](#prepare-a-selected-draft) across author replies and request failures. A confirmed save or explicit cancellation ends this retry path. The publication and review history remain available through the existing receipts.
+The author can revise and reorder execution steps with `update_task`. These steps and a proposed state cannot change the objective, remove required outcomes, certify a save or approve anything. A new message during a delegation takes priority and suspends automatic continuation. Use `/continue` to resume, `/answer` for a specific Question, or a separate session for independent work. The CLI equivalent of Continue is `pm-agent chat --session ID`. Handle pending previews, uncertain writes and approvals first.
+
+A final reply can trigger another budgeted request when delegated work remains. The runtime checks the same task, action, current draft hashes, adoption and coverage. Changes to prose alone cannot renew the automatic attempt. If progress stalls, inspect the task before continuing. With no declared draft kinds, a completion proposal yields `model_assessed`. The original objective remains available through Continue. Inspect the reply and receipts before relying on it. Only observable deliverables can earn native verification. Repeated reads with identical results and rewritten checklists cannot keep the turn running. A change to Done or Blocked allows a final explanation.
+
+A `goal` keeps its exact scope across messages until it completes or you explicitly clear it. Clear it or start a separate session for unrelated work. Only the requested current draft receipts, any required validation and the existing clarification checks can complete it. A `decision_draft` identifies a single selection across preview, reopen and confirmation. A saved draft can still need adoption. Use `/decision-draft` for a fresh selection. Continue preserves an unfinished [selected operation](#prepare-a-selected-draft) across author replies and request failures. A confirmed save or explicit cancellation ends this retry path. The publication and review history remain available through the existing receipts.
 
 If a published Question or its evidence changes, check the original Question, answer and cited sources. A stale receipt keeps a Goal open for the affected paths. It cannot authorize a revision or prove adoption. Older sessions can recover those paths from an exact copy of the published Question or its matching section in the verified conclusion. If no verified copy or scope survives, restore the original records before relying on the decision.
 
@@ -286,18 +312,22 @@ A decision can name different targets by path and ID. Publication records each I
 
 #### Continue a workflow across a draft revision
 
+With a requested draft order, Continue checks for a published decision affecting a reviewed draft from this task before the next author request. With open questions, use `/continue-independent` (CLI `--independent`). The runtime selects one verified revision in requested order through the first missing kind. It keeps unrelated questions open. A text-only first reply can trigger one budgeted retry when preparation is complete. Check `turn_result`, `task.readiness` and `continuation.decision_draft` for progress. A preview still needs explicit confirmation. Continue after verified adoption to resume the original workflow. Publication confirmation alone makes no model request. After Continue and a reply, even a proposed blocker cannot hide an eligible pending adoption. A saved draft of the same kind cannot satisfy another pending target. The runtime can select an absent target if the task owns its pre-publication Question and has a delegation or earlier draft saves. This still requires preview confirmation. Unlinked work needs explicit selection.
+
 When the current Chat saved a reviewed draft and subsequently published a decision for that revision, selecting **revise** links the single operation to the original task. The selected task exposes `parent_id`. Its instructions, tools, evidence and confirmation remain limited to that one Question and target. For an independent revision use `revise-only` in the typed command. A first write links to the parent only when its own native Question creation receipt precedes publication in that task.
 
-After confirming the preview, check for `adopted`. Use `/continue` or `pm-agent chat --session ID --json` to resume the original task with the same ID, objective and Skills. The application verifies the selection, execution, current file and applied decision again. If the save lacks an applied unit, reselect the revision for review. After denial, select again or enter a new request. Continue cannot confirm a preview. A new ordinary request replaces the previous Chat objective.
+After confirming the preview, check for `adopted`. A runtime-scheduled adoption can resume its delegated parent automatically. For manual continuation use `/continue` or `pm-agent chat --session ID --json` to resume the original task with the same ID, objective and Skills. The application verifies the selection, execution, current file and applied decision again. If the save lacks an applied unit, reselect the revision for review. After denial, select again or enter a new request. Continue cannot confirm a preview.
 
-For a draft checklist, put the requested order on the last line of the original input. For example, to request one reviewed draft of each listed kind, enter
+The compatibility checklist accepts a final line listing requested draft kinds. For example, enter
 
 ```text
 $pm-workflow Draft the receipt printing changes from the supplied brief.
 Deliverables: BRD -> PRD -> REQ/PBI/TC -> plan
 ```
 
-List only the requested kinds. `task.workflow` shows the active Skills, requested kinds, verified kinds and first missing kind in that order. The application checks local save and review evidence, current dependencies, validation errors and open questions. A final line such as `BRD -> PRD` also suggests an order. Only the explicit `Deliverables:` form defines completion by draft kind. For free-form requests, the author uses the original objective and receipts to choose unfinished work. Use an exact-path Goal for a specified set of files. Draft completion confers no approval, coverage or delivery commitment.
+List only the requested kinds. `task.workflow` shows the active Skills, requested kinds, verified kinds and first missing kind in that order. The application checks local save and review evidence, current dependencies, validation errors and open questions. A final line such as `BRD -> PRD` also suggests an order. The explicit `Deliverables:` form retains automatic evidence-based completion. A delegated plan also needs a completion proposal. An explicit `Deliverables: TC` checklist keeps its original task ID and completion rule. During the initial request, `create_task` can bind nonempty `coverage_pbis` once with exactly `["testcase"]` as outcomes. Continue cannot replace those pins. For tests of existing PBIs, the author lists every read-only owner in `create_task.coverage_pbis`, for example `["PBI-A","PBI-B"]`. The runtime pins each unique ID, path and hash. `uncovered` includes missing criteria even when an owner has no case. Task-authored PBIs also count. Existing inputs stay read-only. A checklist update cannot change the targets.
+
+Inspect `task.workflow.coverage_pbis` against the request. `verified` applies to the declared set. The overall state remains `model_assessed` even with full coverage of model-selected inputs. Changed targets appear in `stale_pbis`. Case owners missing from both the pins and task saves appear in `unbound_pbis`, including on older sessions. Either condition prevents TC verification. Other Vault findings and unrelated Questions can remain open. Use an exact-path Goal for a specified set of files. Draft completion confers no approval, coverage or delivery commitment.
 
 The runtime stores the accepted Chat input index with the session and links resumed operations to it in the existing selection archive. It reads the original input from append-only history even after compaction. Old sessions without that index retain any explicit Goal or selection and acquire no inferred objective. The provider receives current task data separately from historical messages. When repeating a Chat objective would exceed the instruction limit, the runtime verifies the complete input in the outgoing messages and points to its position. If compaction removed the input and the objective cannot fit in the instructions, Chat stops before contacting the provider. Start a new session with a shorter objective. Local status retains the original text and task ID. Task data never grants tools, approval or permission to publish, and publication does not start a new task automatically.
 
@@ -330,9 +360,11 @@ Corrections accept up to 16 KiB of text and one outstanding submission at a time
 
 In version 2, the applied receipt uses the event's `session_id` and `receipt.history_index` as its local locator. The index is the zero-based position of the correction in the saved session's `history` array. Version 1 supplied a Vault-relative path in `receipt.source`. Existing saved sessions can still contain that field.
 
-The runtime stops obsolete model work, withdraws undispatched calls and superseded previews, and retains recorded tool results. A tool whose outcome is unknown pauses for reconciliation. The `deferred` event and the saved pause's `pending.deferred_correction_id` identify the saved correction. Continue with `--reconcile` or `/reconcile` using the observed outcome. Existing clarification, approval, draft review and session limits still apply. [Terminal controls](Interaction.md#correct-a-running-turn)
+An interrupted dispatch pauses for reconciliation. Inspect the original operation and actual effects through F7 or the JSON interaction before sending a correction. [Terminal controls](Interaction.md#correct-a-running-turn)
 
 ## What reaches each author request
+
+Ordinary Chat includes governance, selected Skills, original user instructions and steering, the latest optional plan, bounded conversation history and the current tool contracts. A final response ends the turn. The following additional projections apply to legacy sessions.
 
 Chat Completions and Responses both receive a self-contained request, including after Continue, a clarification answer, a review correction, restart, provider change or compaction. The runtime rebuilds a temporary context snapshot from four inputs.
 
@@ -389,6 +421,8 @@ Every model-requested MCP invocation is checked against user tool permissions, i
 
 ## Apply a published decision to a managed draft
 
+**Legacy recovery only.** In new Chat the model reads the published evidence and chooses an in-scope draft edit. It must read the exact target first and cite independent source ranges.
+
 Use **Continue** in the originating Chat first. An authorized ordinary write follows the usual review and save policy, including `--preview-drafts`. For each directly affected BRD, PRD, REQ, PBI, TC or authored delivery plan, check its own current receipt and the review unit that applies the exact published answer. A pending sibling still needs work. Recheck indirect dependents against the latest upstream documents, acceptance criteria and evidence. A new Question or duplicate quotation is unnecessary for an unchanged decision. Computed REPORT-PLAN remains a separate operation.
 
 For an explicit preview, enter `/decision-draft` in the originating Chat, even after a blank reply. Use `/resume` to reopen that Chat. Use Up/Down or the wheel to inspect the Question title, action and exact target. Enter or a click requests one independently reviewed preview. Esc closes the list without a model request. The draft changes only when you choose **Apply reviewed draft**. An applied decision in the review determines adoption. Blocked and adopted targets appear as notices outside the list.
@@ -414,7 +448,7 @@ Review the diff and citations before confirming once. Use `/deny` or `--deny` to
 
 After an interruption, use `/discard-pending` or `--discard-pending` in the originating session. This closes undispatched tools and keeps completed results. If a tool started without recording its outcome, inspect the actual file and supply the observation with `/reconcile TEXT` or `--reconcile TEXT`. Neither recovery step retries the write or calls the model.
 
-The operation loads the corresponding Skill and Playbook alongside the linked task’s explicitly selected Skills. A standalone operation uses only the target method. The session stage stays unchanged. Publication, a blank reply, a status message and ordinary Continue never select this action. A new request starts with its own scope. The author can inspect evidence and revise candidates for the same target. Only one successful preview can be confirmed per operation. Saving ends the operation without another model call.
+The operation loads the corresponding Skill and Playbook alongside the linked task’s explicitly selected Skills. A standalone operation uses only the target method. The session stage stays unchanged. Publication, a blank reply and a status message never select this action. Continue can schedule a revision only for a verified pending decision affecting a reviewed draft in the current task’s requested order, as described above. With open questions, use `/continue-independent` (CLI `--independent`). All other selections are explicit. A new request starts with its own scope. The author can inspect evidence and revise candidates for the same target. Only one successful preview can be confirmed per operation. Saving ends the operation without another model call.
 
 In JSON, `continuation.saved_drafts` lists verified saves. The separate `continuation.decision_draft` reports the original selection and stays `pending` unless the saved draft has a matching automated review unit applying this decision. `adopted` conveys no human approval. Check the current receipts again after any external edit.
 
@@ -437,24 +471,26 @@ When grounding requests a correction, the runtime returns the normalized finding
 
 Each selection allows **two automatic corrections**. The third revision request stops the operation. The count survives compaction, restart and Continue. Inspect the evidence and explicitly select again after exhaustion. Session limits still apply. A successful preview always waits for your confirmation.
 
-A reply without a proposal leaves the task blocked with `turn_result` set to `paused`. Empty output, refusal and transport failure end the turn with `empty`, `refused` or `error`. None triggers another model request. Check the diagnosis and use `pm-agent chat --session SESSION-ID --json` or `/continue` to resume. Restore missing guidance first. Continue rechecks the publication, target and reviewed revision sources. Changed pins stop the request. A new message or Goal starts separate work. Pending tools and uncertain outcomes still require [recovery](#clarification-recovery-and-persistence).
+For a scheduled revision only, a text-only first reply can trigger one retry within the turn budget when preparation is complete. Otherwise a text reply without a proposal leaves the task blocked with `turn_result` set to `paused`. Empty output, refusal and transport failure end the turn with `empty`, `refused` or `error`. None triggers another model request. Check the diagnosis and use `pm-agent chat --session SESSION-ID --json` or `/continue` to resume. Restore missing guidance first. Continue rechecks the publication, target and reviewed revision sources. Changed pins stop the request. A new message or Goal starts separate work. Pending tools and uncertain outcomes still require [recovery](#clarification-recovery-and-persistence).
 
 Draft-grade records may have outstanding review warnings. Approved records retain their stricter validation.
 
 
 ## Clarification, recovery and persistence
 
-Ordinary Chat messages and live corrections stay in the local session database. Explicit clarification replies become traceable project sources. A project Run records published project work, recorded questions and interrupted tool execution that needs reconciliation. Standalone queries and reports keep their session history and report output.
+Ordinary Chat messages and live corrections stay in the local session database. Confirmed decisions become traceable project sources. A project Run records published project work, recorded questions and interrupted tool execution that needs reconciliation. Standalone queries and reports keep their session history and report output.
 
-When an upgrade changes the guidance for pending tools, use `/discard-pending` or `pm-agent --vault PATH chat --session SESSION-ID --discard-pending`. This local action preserves saved tool results and closes undispatched calls and previews. If a tool's outcome is unknown, the discard request survives restart. Use `/reconcile` or `chat --session SESSION-ID --reconcile ACTUAL_OUTCOME` to save the actual outcome and close the remaining calls locally. Chat then waits for `/continue` or an explicit CLI resume to plan under the current guidance.
+Use F7 or inspect the saved interaction to review undispatched work. Preserve recorded tool outcomes. If an operation started without a receipt, inspect its actual effects and record an observation before continuing. Legacy recovery switches are confined to older sessions.
 
-`ask_clarification` creates a project-language Question, displays it and pauses the run; all later calls in that response are discarded. [Scoped clarification](Clarification.md) records a project-wide or explicit record scope. `/continue-independent` resumes local work without answering the question. Drafts and baseline candidates remain blocked for the specified records and their recorded dependents, across sessions. Actual replies are bound to the current question and scope; receipt alone does not resolve the question. Chat presents the complete ready round in a dedicated answer form. Use F12 to reopen it or `/answer QUESTION-ID TEXT` to answer one question directly. MCP calls remain blocked while open question scopes cannot establish their independence. Legacy sessions retain their original conservative draft gate.
+In legacy sessions, `ask_clarification` creates a project-language Question, displays it and pauses the run; all later calls in that response are discarded. [Scoped clarification](Clarification.md) records a project-wide or explicit record scope. `/continue-independent` resumes local work without answering the question. Drafts and baseline candidates remain blocked for the specified records and their recorded dependents, across sessions. Actual replies are bound to the current question and scope; receipt alone does not resolve the question. Chat presents the complete ready round in a dedicated answer form. Use F12 to reopen it or `/answer QUESTION-ID TEXT` to answer one question directly. MCP calls remain blocked while open question scopes cannot establish their independence. Legacy sessions retain their original conservative draft gate.
 
 Draft writes require typed frontmatter, project language metadata, draft state and current source hashes. Existing documents require the expected content hash. Approved or pinned documents cannot be overwritten. Updates use a temporary file and atomic replacement. The app locks out another PM Agent writer; external editors do not honor that lock, so hash checks reduce conflicts but are not a distributed editing transaction. Avoid editing a file during its Agent write.
 
 `.pm-agent/runtime.sqlite3` contains durable sessions, tool arguments/results and a rebuildable document projection. It is not a disposable cache. [Runtime storage versions and migration](Storage-Migrations.md) describes `storage inspect`, `storage migrate`, automatic adoption of the known legacy schema, mandatory safety snapshots and unsupported-version protection. Use the operator-only [backup and restore commands](Backup-and-Restore.md) to preserve the working Vault and optionally its sessions, then verify the archive. Restoration works without the original Vault and always creates a new directory. Provider/MCP configuration and credentials must be configured separately. Private runtime state is ignored by Git and OKF export, as are build artifacts and local environment files. Operators can preview age, count and byte limits, archive completed work, inspect or restore an exact version, and separately approve expiry. See [reviewed history retention](Backup-and-Restore.md#reviewed-history-retention). Shared English execution summaries live under `90_Agent/Runs`. Captured clarification replies, imported materials and published drafts belong to the project copy.
 
-An interrupted tool has an unknown outcome until reconciled. Restarting does not automatically repeat it. Rate limits, timeouts and provider errors are surfaced without retries. The Provider request timeout defaults to 600 seconds and can be overridden with `timeout_seconds`. Saved sessions use the current Provider configuration when they continue. Compatible messages and recorded tool exchanges carry forward across Providers. Provider-specific reasoning and original item IDs stay in the local history when converting older exchanges. The local context-size bound stops explicitly rather than silently dropping evidence. Request counts do not stop interactive work. A completed Agent turn is not a project approval, semantic verification or release.
+For new evidence, give `pm evidence` a short `--mnemonic BOOK-PRINT-NEED` and either `--source SRC-17 --locator "page 3"` or `--repo billing --path src/posting.py --start 1 --end 10`, plus `--claim`. Chat uses the equivalent typed arguments with numeric line bounds. Use the assigned ID and pass the returned locator directly to read. See the [identity and replay contract](Architecture-Decisions/Chat-Tool-Contract.md#record-identity-and-replay).
+
+An interrupted tool has an unknown outcome until reconciled. Restarting does not automatically repeat it. Rate limits, timeouts and provider errors are surfaced without automatic retries. For a gateway protocol interruption (`gateway_protocol`), check service health before using `/continue` or `chat --session ID` once. For `auth_unavailable`, restore access first. A gateway can report this without sending the request upstream. Each explicit continuation may incur a new charge. Completed tool receipts stay in the session. The Provider request timeout defaults to 600 seconds and can be overridden with `timeout_seconds`. Saved sessions use the current Provider configuration when they continue. Compatible messages and recorded tool exchanges carry forward across Providers. Provider-specific reasoning and original item IDs stay in the local history when converting older exchanges. The local context-size bound stops explicitly rather than silently dropping evidence. Request counts do not stop interactive work. A completed Agent turn is not a project approval, semantic verification or release.
 
 Confirm the exact configured endpoint before sending saved context to a new destination, or when the old destination cannot be established. The TUI shows the destination and retains the draft. For CLI continuation, use `chat --session ID --confirm-provider ENDPOINT`. Same-endpoint timeout, usage and reasoning effort changes take effect directly.
 
@@ -475,6 +511,26 @@ Protocol fixtures bind to loopback and require permission to create local listen
 
 Implementation references: [OpenAI function calling](https://developers.openai.com/api/docs/guides/function-calling), [Responses streaming](https://developers.openai.com/api/docs/guides/streaming-responses), [Rust MCP SDK](https://github.com/modelcontextprotocol/rust-sdk), [Ratatui backends](https://ratatui.rs/concepts/backends/), [OpenWiki](https://github.com/langchain-ai/openwiki), [lopdf PDF extraction](https://docs.rs/lopdf/0.45.0/lopdf/struct.Document.html), [ZIP package reader](https://docs.rs/zip/9.0.4/zip/read/struct.ZipArchive.html), [XML parser](https://docs.rs/roxmltree/0.21.1/roxmltree/struct.Document.html), and the existing [OKF profile](../90_Agent/OKF-Profile.md).
 
-Direct questions and questions raised by a grounding review save the planned paths, exact contents and hashes in the private session database before creating notes. Resume the original Chat with the same database and Vault. If a planned path has changed, preserve the edited file outside the Vault and move it away from that path, or restore its exact original bytes. In the resumed Chat enter `/recover-questions`, or run `pm-agent chat --session ID --recover-questions` from the CLI. It verifies existing files, recreates missing planned notes and opens the original round for F12. A remaining conflict keeps the plan pending. Recovery does not submit an answer, run the model or write a candidate draft.
+In legacy sessions, direct questions and questions raised by a grounding review save the planned paths, exact contents and hashes in the private session database before creating notes. Resume the original Chat with the same database and Vault. If a planned path has changed, preserve the edited file outside the Vault and move it away from that path, or restore its exact original bytes. In the resumed Chat enter `/recover-questions`, or run `pm-agent chat --session ID --recover-questions` from the CLI. It verifies existing files, recreates missing planned notes and opens the original round for F12. A remaining conflict keeps the plan pending. Recovery does not submit an answer, run the model or write a candidate draft.
 
 Finish interrupted plans before downgrading. Earlier direct plans remain readable. If an older pending draft has a saved clarification review or completed grounding receipt but no publication plan, preserve the Vault and database and restore a matching backup. Generic reconciliation remains available for unknown external operations. Inspect historical orphan notes independently. Their ownership cannot be reconstructed from a filename.
+
+## Upgrading a 0.2.10 preview
+
+The exact PR preview inventories from `2a83bd7`, `205bfb7`, `9e2ddbe`, `e91b853`, `62a863d` and `c7964de` are recognized by their full managed digests. Back up the Vault including sessions, run `vault status`, review `vault upgrade`, and apply the reviewed plan with `vault upgrade --apply --expect PLAN_SHA256`. Keep local edits or resolve reported conflicts explicitly. The marker version stays 0.2.10. Existing project records and completed reviews stay in place. Unknown same-version markers remain blocked. Never replace the marker by hand.
+
+## Test coverage and execution
+
+Use `pm coverage` after changing a PBI, its `ac_requirements`, or a test. A case names its exact `covers_ac` and pins the owning PBI. A first-print case cannot verify a separate reprint requirement. Resolve conflicting legacy links explicitly. See the [schema](../00_Governance/Schema.md#pbis-and-verification).
+
+Prepare a positive integer version on the TC, its owning PBI and each mapped REQ. Use the actual reviewed revision. For a new design start at version 1. The agent manages versions and direct source pins on reviewed draft writes. For manual work, use `read_document` to get each direct source’s Vault-relative path and SHA256, or run `shasum -a 256` on the saved file from the Vault root. Verify the content before recording a `sources` list of objects with `resource` and `sha256`. Pin the selected REQ or issue on the PBI first. Then pin that saved PBI on the TC. Use the whole file digest here. Never copy a requirement fingerprint into a file pin or backfill a past run.
+
+At execution use `pm-agent --vault PATH pm execution-scope --case TC-PRINT --build BUILD-ID --evidence PROOF-ID`. Copy the returned fields into a [Test-Run](../80_Templates/Test-Run.md) alongside the actual observations. This read-only command records no event. Never reconstruct missing history. A changed test, proof or expectation needs fresh verification.
+
+## Trace scope and check delivery
+
+Run `pm-agent --vault PROJECT pm trace REQ-001`. Inspect `direct`, `derived`, `pending_decisions` and `issues`. Structural resolution alone establishes no approval. Use `pm impact REQ-001` before changing dependent work. Compare current coverage with [recorded releases](Delivery-Workflows.md#candidate-and-history).
+
+If an upstream edit retires a block, `pm trace` keeps the recorded locator in its edge and reports `review_required`. Inspect `unresolved_locator` and the remaining edges before choosing a replacement. A retired block cannot support new work. For frozen delivery records, the sealed scope supplies the historical reference. Before replacing other documents, the editor and reviewed draft writer preserve hash-only observations of uniquely resolved pinned blocks and accepted decision scopes in `90_Agent/Locator-History-v1/`. Keep that folder with the Vault. These observations contain no source text and grant no approval. An external edit can remove a block before it was observed. In that case a source hash alone cannot establish the missing locator, and inspection reports an unresolved link.
+
+When accepting a decision, review each affected document or block and the decision evidence in the editor preview. The editor binds them in `sources` and rejects conflicting existing pins. Distinct blocks of one record can be listed separately. An alias of the same block counts as a duplicate. A reused label cannot restore a superseded approval. Historical decisions without exact pins remain readable. Confirm the scope and evidence in a new decision before using them to authorize a new plan, UAT or release.

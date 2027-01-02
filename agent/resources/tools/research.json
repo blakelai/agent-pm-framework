@@ -1,4 +1,14 @@
 {
-  "submit_finding": "Return one supported conclusion with exact citations.",
-  "report_gap": "Report missing information to the parent."
+  "submit_finding": "Submit one supported conclusion with the primary citation first.",
+  "report_gap": "Return the unanswered gap to the parent when the capture is insufficient.",
+  "packet_sha256": "Copy packet_sha256 unchanged.",
+  "document_language": "Copy the packet’s document_language.",
+  "conclusion": "State what the supplied files establish.",
+  "limitations": "Identify limits on the finding.",
+  "citations": "Cite 1 to 100 complete lines per span. Each quote must contain nonblank text.",
+  "file": "Copy files[].file.",
+  "start": "First absolute line, counting from first_line.",
+  "end": "Last inclusive line at or after start within this excerpt.",
+  "quote": "Copy the selected lines verbatim, joined with LF.",
+  "gap": "Name the missing evidence."
 }

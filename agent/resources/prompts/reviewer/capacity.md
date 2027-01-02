@@ -1,1 +1,3 @@
-{policy} For EVERY supported unit, including each capacity table row, cite independent original evidence from source assets, system snapshots, governance or the applicable verified decision body. Planning, people and iteration files can supplement but never replace that evidence. Check original dates, availability, resource fractions and arithmetic. Report missing support rather than attaching unrelated references.
+
+### Capacity
+Verify dates, availability, resource fractions and arithmetic. For every supported unit including table rows require original evidence from source assets, system snapshots, governance or the applicable verified decision body. Planning, people and iteration files provide supplementary context only.

@@ -191,6 +191,7 @@ fn fields(kind: &str) -> Vec<(&'static str, FieldType)> {
             ("ready_at", Timestamp),
             ("readiness_evidence", List),
             ("ac_coverage", List),
+            ("ac_requirements", List),
             ("acceptance_evidence", List),
             ("dod_evidence", List),
         ]),
@@ -209,6 +210,7 @@ fn fields(kind: &str) -> Vec<(&'static str, FieldType)> {
             ("decided_by", Text),
             ("decided_at", Timestamp),
             ("decision_evidence", List),
+            ("affected_records", List),
         ]),
         _ => {}
     }
@@ -647,7 +649,23 @@ impl Edit {
         }
         editable(&path, m)?;
         w.path(&path)?;
-        let body = self.render_body()?;
+        let mut body = self.render_body()?;
+        // The native editor owns the explicit table cells. Serialize their
+        // proposed replacement once, before version comparison and preview.
+        let mut proposed = m.clone();
+        if m["type"] == "pbi" {
+            if m.get("estimates").is_some() {
+                let (_, before) = records::parse_project_note(
+                    self.original
+                        .as_deref()
+                        .context("Missing estimate predecessor")?,
+                )?;
+                planning::estimates::validate(m, &before)?;
+                proposed.as_object_mut().unwrap().remove("estimates");
+            }
+            planning::estimates::prepare(&mut proposed, &mut body, self.original.as_deref())?;
+        }
+        let m = &proposed;
         ensure!(
             body.trim_start().starts_with("# "),
             "Provide a document heading and actual content; no placeholder content is generated"
@@ -700,7 +718,7 @@ impl Edit {
         ))
     }
     fn validated_candidate(&self, w: &Workspace) -> Result<(Document, String, Vec<String>)> {
-        let (d, content) = self.candidate(w)?;
+        let (mut d, mut content) = self.candidate(w)?;
         unchanged(w, &d.path, self.original.as_deref())?;
         let mut warnings = vec![];
         validate_tables(&self.tables)?;
@@ -770,6 +788,21 @@ impl Edit {
                 records::string(&d.metadata, key)?;
             }
             require_links(&record_set, &d.metadata, "decision_evidence")?;
+            for key in ["decision_evidence", "affected_records"] {
+                for raw in d.metadata[key].as_array().into_iter().flatten() {
+                    let (target, _) = crate::traceability::reference(
+                        &record_set,
+                        raw.as_str().context("Invalid reference")?,
+                    )?;
+                    ensure!(target.path != d.path, "Self reference");
+                    if key == "decision_evidence" {
+                        ensure!(
+                            delivery::proof::observation(&record_set, target),
+                            "Expected actual decision evidence"
+                        );
+                    }
+                }
+            }
         }
         if d.kind == "risk" && d.metadata["workflow_status"] == "closed" {
             require_links(&record_set, &d.metadata, "evidence")?;
@@ -819,6 +852,28 @@ impl Edit {
                     );
                 }
             }
+        }
+        if delivery::KINDS.contains(&d.kind.as_str()) {
+            if d.kind == "release"
+                && let Some(original) = &self.original
+            {
+                let old = records::parse_document(&d.path, original)?;
+                if old.metadata["workflow_status"] == "ready" {
+                    delivery::ready_basis(&record_set, &old)?;
+                    d.metadata.as_object_mut().unwrap().remove("delivery_scope");
+                }
+            }
+            delivery::freeze(&record_set, &mut d)?;
+        }
+        if delivery::KINDS.contains(&d.kind.as_str())
+            || d.kind == "decision" && crate::traceability::freeze_decision(&record_set, &mut d)?
+        {
+            content = workspace::note(d.metadata.clone(), &d.body)?;
+            ensure!(
+                content.len() <= workspace::MAX_FILE as usize,
+                "Reviewed record exceeds 2 MiB"
+            );
+            d.hash = workspace::hash(content.as_bytes());
         }
         for f in validation::inspect_candidate(record_set, &d)? {
             ensure!(f.level != "ERROR", "{}: {}: {}", f.file, f.code, f.message);
@@ -903,7 +958,9 @@ impl Edit {
         if self.original.is_none() && self.metadata["type"] == crate::reviews::KIND {
             workspace::atomic_create(&destination, current.content.as_bytes())?;
         } else {
-            workspace::atomic_write(&destination, current.content.as_bytes())?;
+            workspace::atomic_write_with(&destination, current.content.as_bytes(), |_| {
+                crate::traceability::retired::observe(w, &current.path)
+            })?;
         }
         let audit_path = format!("90_Agent/Runs/EDIT-{}.md", uuid::Uuid::new_v4());
         let body = format!(

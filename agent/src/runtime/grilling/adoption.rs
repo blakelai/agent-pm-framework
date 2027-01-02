@@ -70,8 +70,10 @@ fn project(
 }
 
 pub(in crate::runtime) fn current_pins(w: &Workspace, r: &grounding::Observation) -> bool {
-    r.packet.pins().all(|(path, sha)| {
-        clarification::correction::ensure_current_source(w, path).is_ok()
-            && crate::sources::citation_digest(w, path).is_ok_and(|current| &current == sha)
-    })
+    r.packet.pins().all(|(path, sha)| current_pin(w, path, sha))
+}
+
+pub(in crate::runtime) fn current_pin(w: &Workspace, path: &str, sha: &str) -> bool {
+    clarification::correction::ensure_current_source(w, path).is_ok()
+        && crate::sources::citation_digest(w, path).is_ok_and(|current| current == sha)
 }

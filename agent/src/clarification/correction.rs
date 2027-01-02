@@ -9,6 +9,8 @@ pub(crate) struct Review {
     pub question_sha256: String,
     pub previous: String,
     transcript_len: usize,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    previous_ref: Option<String>,
     pub replacement: String,
     pub impacted: BTreeMap<String, String>,
 }
@@ -18,21 +20,26 @@ impl Review {
         let records = Records::load(w)?;
         let d = records::read(w, path)?;
         ensure!(
-            s.answer_option(&records, &d) == Some(true) && d.metadata["session_id"] == s.id,
+            s.answer_option(&records, &d).is_some() && d.metadata["session_id"] == s.id,
             "Resume the originating session and select an open question"
         );
-        let previous = answer(w, &d)?;
+        let mut stale = BTreeSet::from([(d.path.clone(), d.hash.clone())]);
+        let mut previous_ref = None;
+        let previous = if s.is_chat() {
+            let (key, a) = s.private_answer(&d).context("No current captured answer")?;
+            previous_ref = Some(key.to_owned());
+            a["answer"].as_str().unwrap_or("(deferred)").to_owned()
+        } else {
+            stale.insert((
+                records::string(&d.metadata, "answer_path")?,
+                records::string(&d.metadata, "answer_sha256")?,
+            ));
+            answer(w, &d)?
+        };
         ensure!(
             !replacement.trim().is_empty() && replacement != previous,
             "Supply a different, nonempty answer"
         );
-        let mut stale = BTreeSet::from([
-            (d.path.clone(), d.hash.clone()),
-            (
-                records::string(&d.metadata, "answer_path")?,
-                records::string(&d.metadata, "answer_sha256")?,
-            ),
-        ]);
         let mut impacted = BTreeMap::new();
         loop {
             let before = stale.len();
@@ -64,6 +71,7 @@ impl Review {
             question_sha256: d.hash,
             previous,
             transcript_len: s.history.len(),
+            previous_ref,
             replacement: replacement.into(),
             impacted,
         })
@@ -92,6 +100,13 @@ impl Review {
             d.hash == self.question_sha256,
             "Question changed after preview"
         );
+        if s.is_chat() {
+            let mut next = s.clone();
+            next.correct_capture(w, &d, &self.replacement)?;
+            store.save(&next.id, &next)?;
+            *s = next;
+            return Ok(());
+        }
         let content = format!(
             "{}\n\n[Clarification correction for {}. Stage the revised conclusion for phase review.]",
             self.replacement, d.path

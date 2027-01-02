@@ -569,3 +569,106 @@ fn placement_survives_removal_and_verified_history_allows_a_new_revision() {
     );
     assert_eq!(state(&id), "verified");
 }
+
+#[test]
+fn inherited_requirement_uses_only_its_parent_pin_and_verified_original() {
+    let (_dir, w, _) = fixture();
+    let evd = Records::load(&w).unwrap().by_id("EVD-ONE").unwrap().clone();
+    let brd = "04_Requirements/BRD-A.md";
+    let prd = "04_Requirements/PRD-A.md";
+    let req = "04_Requirements/Items/REQ-A.md";
+    let pin = |path: &str| json!({"resource":path,"sha256":records::read(&w,path).unwrap().hash});
+    let asset = Records::load(&w)
+        .unwrap()
+        .by_id(evd.metadata["source_id"].as_str().unwrap())
+        .unwrap()
+        .metadata["asset"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    put(
+        &w,
+        brd,
+        json!({"type":"brd","id":"BRD-A","version":1,"evidence":[evd.path],"sources":[pin(&evd.path),{"resource":asset,"sha256":workspace::hash(w.read(&asset).unwrap().as_bytes())}]}),
+        "# Need",
+    );
+    put(
+        &w,
+        prd,
+        json!({"type":"prd","id":"PRD-A","version":1,"doc_status":"draft","language":"en","title":"Design","parents":[brd],"sources":[pin(brd)]}),
+        "# Design",
+    );
+    let args = json!({"path":req,"expected_hash":null,"content":workspace::note(json!({"type":"requirement","id":"REQ-A","title":"Synthetic","doc_status":"draft","language":"en","parents":[prd]}),"# Synthetic statement").unwrap(),"citations":[{"path":prd,"sha256":pin(prd)["sha256"]}]});
+    let prepare = || pm_agent::grounding::Packet::prepare(&w, &args);
+    assert!(prepare().is_err());
+    save(
+        &w,
+        &edit(
+            &w,
+            evd.metadata["source_id"].as_str().unwrap(),
+            "REVIEW-SRC",
+        ),
+    );
+    save(&w, &edit(&w, "EVD-ONE", "REVIEW-CLAIM"));
+    let packet = prepare().unwrap();
+    let (m, _) = workspace::parse_note(&packet.candidate).unwrap();
+    assert_eq!(m["sources"], json!([pin(prd)]));
+    assert!(packet.sources.iter().any(|s| s.path == asset));
+    let saved_brd = w.read(brd).unwrap();
+    let saved_prd = w.read(prd).unwrap();
+    update(&w, brd, "sources", json!([pin(&evd.path)]));
+    update(&w, prd, "sources", json!([pin(brd)]));
+    assert!(
+        prepare().is_err(),
+        "A verified claim still needs the original in its review packet"
+    );
+    workspace::atomic_write(&w.path(brd).unwrap(), saved_brd.as_bytes()).unwrap();
+    workspace::atomic_write(&w.path(prd).unwrap(), saved_prd.as_bytes()).unwrap();
+    workspace::atomic_write(&w.path(req).unwrap(), packet.candidate.as_bytes()).unwrap();
+    let revision=workspace::note(json!({"type":"prd","id":"PRD-A","version":2,"language":"en","doc_status":"draft","title":"Revised","parents":[brd]}),"# Revised").unwrap();
+    w.save_draft(
+        prd,
+        &revision,
+        Some(pin(prd)["sha256"].as_str().unwrap()),
+        &[json!({"path":brd,"sha256":pin(brd)["sha256"]})],
+    )
+    .unwrap();
+    assert_eq!(w.read(req).unwrap(), packet.candidate);
+    let trace = pm_agent::traceability::trace(&Records::load(&w).unwrap(), "REQ-A").unwrap();
+    assert_eq!(trace["status"], "review_required");
+    let edge = trace["direct"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|e| e["path"] == prd)
+        .unwrap();
+    assert_eq!(edge["pin"], "stale");
+    assert_eq!(edge["recorded"], m["sources"][0]["sha256"]);
+    assert_eq!(edge["current_sha256"], pin(prd)["sha256"]);
+    assert_ne!(edge["recorded"], edge["current_sha256"]);
+    let next = json!({"path":"05_Backlog/PBI-A.md","expected_hash":null,
+        "content":workspace::note(json!({"id":"PBI-A","type":"pbi","title":"New dependent work","language":"en","doc_status":"draft","delivery_status":"proposed","work_type":"feature","satisfies":["REQ-A"]}),"# New work\n\nAC-01: Check the statement.").unwrap(),
+        "citations":[{"path":req,"sha256":pin(req)["sha256"]}]});
+    let error = pm_agent::grounding::Packet::prepare(&w, &next).unwrap_err();
+    let diagnostic = format!("{error:#}");
+    assert_eq!(
+        diagnostic,
+        format!(
+            "Source changed. Recheck the original sources and review stale dependencies of {req} before 05_Backlog/PBI-A.md"
+        )
+    );
+    assert!(!w.path("05_Backlog/PBI-A.md").unwrap().exists());
+    let other = "04_Requirements/BRD-OTHER.md";
+    let other_text=workspace::note(json!({"id":"BRD-OTHER","type":"brd","title":"Separate work","language":"en","doc_status":"draft"}),"# Separate work").unwrap();
+    w.save_draft(
+        other,
+        &other_text,
+        None,
+        &[json!({"path":asset,"sha256":workspace::hash(w.read(&asset).unwrap().as_bytes())})],
+    )
+    .unwrap();
+    assert_eq!(records::read(&w, other).unwrap().metadata["version"], 1);
+    assert_eq!(w.read(req).unwrap(), packet.candidate);
+    update(&w, brd, "version", json!(2));
+    assert!(prepare().is_err());
+}

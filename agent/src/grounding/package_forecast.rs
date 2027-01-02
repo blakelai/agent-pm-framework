@@ -272,7 +272,7 @@ pub fn review(w: &Workspace, file: &Path) -> Result<Value> {
     Ok(current)
 }
 
-pub(super) fn render(
+pub(crate) fn render(
     w: &Workspace,
     meta: &Value,
     parent: &str,
@@ -296,6 +296,20 @@ pub(super) fn render(
     ensure!(
         sheet.parent == parent,
         "Confirmed input belongs to another BRD"
+    );
+    let (brd, _) = crate::workspace::parse_note(&w.read(parent)?)?;
+    let ledger = brd["pending_decisions"]
+        .as_array()
+        .context("Missing confirmed BRD holds")?;
+    ensure!(
+        ledger.len() == pending.len()
+            && pending
+                .iter()
+                .all(|(id, title, sha)| ledger.iter().any(|row| row["id"] == *id
+                    && row["question_sha256"] == *sha
+                    && row["question"] == *title
+                    && row["affected_path"] == parent)),
+        "Package holds differ from the confirmed BRD"
     );
     let requested = meta["work_packages"]
         .as_array()

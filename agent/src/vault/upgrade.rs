@@ -69,6 +69,8 @@ struct Plan {
     vault: std::path::PathBuf,
     source_version: Option<String>,
     target_version: String,
+    target_content_sha256: Option<String>,
+    current_inventory: bool,
     marker_sha256: Option<String>,
     marker_access: Option<Access>,
     legacy_candidates: Vec<String>,
@@ -93,6 +95,28 @@ struct Loaded {
     legacy: Vec<Release>,
 }
 
+// Unreleased PR inventories, never advertised as released baselines.
+// Require the digest of the entire inventory as well as the declared digest.
+// Missing merge bytes leave a local conflict for normal explicit review.
+fn known_preview(release: &Release) -> bool {
+    release.format == 2
+        && release.version == "0.2.10"
+        && matches!(
+            release.content_sha256.as_deref(),
+            Some(
+                "6f667b4a48792d0027621dd06f4e93c65fad8f20a52e6851559549dd18e99cd8"
+                    | "a339749168da0f4662ed57c0adb8612e5068f4bf5e10cff3f78f8dcf5f78ea60"
+                    | "6fec40d1d82b9f20eb36beca2d1119cd416075bd707bc068a202d6430d998d70"
+                    | "608fc5a1df0d13248aaeb7fd241b7cea6624c075189a0d4aa657bd1e004f162a"
+                    | "309a18c5a82a7b34ff015faf9664b4c3751e7fb275f571e78472b035e49b775b"
+                    | "970dee06d25e157eec05abb7e73333032c6848d3f96c4fd3518e137521463640"
+                    | "1f5a615f9c81f9a2cf7e75cce9833ed958b0e168b3ce054b70ffb015c5c262c7"
+                    | "04cac954a3ffcb8163489d74a831b3c8e9368c25e0743d4ece7df906626865d2"
+            )
+        )
+        && release.content_sha256.as_ref() == Some(&Release::digest(&release.managed))
+}
+
 impl Loaded {
     fn from_vault(workspace: &Workspace) -> Result<Self> {
         Self::load(workspace, false)
@@ -108,7 +132,9 @@ impl Loaded {
                     content::reset_source(&release, &target)?;
                 } else {
                     ensure!(
-                        release == target || starter::releases()?.contains(&release),
+                        release == target
+                            || known_preview(&release)
+                            || starter::releases()?.contains(&release),
                         format!(
                             msg!(fmt upgrade.unsupported_vault_framework_version_inspect_vault),
                             release.version
@@ -399,6 +425,8 @@ fn review_with_blobs(
         vault: workspace.root.clone(),
         source_version: loaded.base.as_ref().map(|release| release.version.clone()),
         target_version: loaded.target.version.clone(),
+        target_content_sha256: loaded.target.content_sha256.clone(),
+        current_inventory: loaded.base.as_ref() == Some(&loaded.target),
         marker_sha256: digest(loaded.marker.as_ref()),
         marker_access: access(loaded.marker.as_ref()),
         legacy_candidates: if matching_legacy_files != 0 {
@@ -422,7 +450,7 @@ fn preview_plan(workspace: &Workspace, mut plan: Plan) -> Result<Preview> {
                 .insert(entry.path.clone(), format!("{error:#}"));
         }
     }
-    if plan.source_version.as_ref() != Some(&plan.target_version) {
+    if !plan.current_inventory {
         for relative in [MARKER, PENDING] {
             if let Err(error) = acl::verify_change(&workspace.path(relative)?, true) {
                 plan.acl_blockers
@@ -480,7 +508,7 @@ pub(super) fn status(workspace: &Workspace) -> Result<Value> {
     let preview = review(workspace, &loaded, &[])?;
     let plan = preview.plan;
     let status = match plan.source_version.as_ref() {
-        Some(version) if *version == plan.target_version => "current",
+        Some(_) if loaded.base.as_ref() == Some(&loaded.target) => "current",
         Some(_) => "upgrade_available",
         None if plan.matching_legacy_files > 0 => "legacy",
         None => "unversioned",
@@ -626,7 +654,7 @@ impl Journal {
         let mut allowed = target.managed.clone();
         if let Some(marker) = &self.old_marker {
             let release: Release = serde_json::from_slice(&marker.bytes)?;
-            if starter::releases()?.contains(&release) {
+            if known_preview(&release) || starter::releases()?.contains(&release) {
                 allowed.extend(release.managed);
             } else {
                 content::reset_source(&release, target)?;
@@ -938,7 +966,7 @@ pub(super) fn apply(
             msg!(upgrade.vault_upgrade_plan_changed_preview_again)
         );
     }
-    if preview.plan.source_version.as_ref() == Some(&preview.plan.target_version) {
+    if preview.plan.current_inventory {
         return Ok(json!({"status": "current", "framework_version": preview.plan.target_version}));
     }
     ensure!(

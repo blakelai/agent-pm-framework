@@ -52,7 +52,8 @@ impl Session {
             }
             let review = self.draft_reviews.iter().find(|r| {
                 r.call_id == a.review
-                    && draft_history::supported_candidate(r, &a.path, &a.after).unwrap_or(false)
+                    && draft_history::supported_candidate(self, r, &a.path, &a.after)
+                        .unwrap_or(false)
             })?;
             Some(SourceChange {
                 path: &a.path,

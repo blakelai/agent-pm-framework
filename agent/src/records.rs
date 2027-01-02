@@ -23,17 +23,15 @@ pub const MANAGED: &[&str] = &[
     "08_Verification",
     "09_Operations",
 ];
-/// Draft PBIs can trace to requirements or origins without their own EVD list.
-pub(crate) fn evidence_links<'a>(kind: &str, meta: &'a Value) -> Result<&'a [Value]> {
-    let links = meta["evidence"]
-        .as_array()
-        .map(Vec::as_slice)
-        .unwrap_or_default();
-    ensure!(
-        !matches!(kind, "brd" | "prd" | "requirement") || !links.is_empty(),
-        "Missing evidence links"
-    );
-    Ok(links)
+/// Only a declared list expresses a synthesis selection.
+pub(crate) fn evidence_links(meta: &Value) -> Result<&[Value]> {
+    match meta.get("evidence") {
+        None => Ok(&[]),
+        Some(v) => v
+            .as_array()
+            .map(Vec::as_slice)
+            .context("Evidence must be a list"),
+    }
 }
 
 pub fn truth(value: &Value) -> bool {
@@ -58,6 +56,30 @@ pub fn identifier(id: &str) -> Result<()> {
     );
     Ok(())
 }
+/// Only lookup accepts a full repository ID with an 80-byte bare key.
+pub(crate) fn lookup_id(id: &str) -> Result<()> {
+    if id.len() > 80
+        && let Some(key) = id.strip_prefix("REPO-")
+    {
+        return identifier(key);
+    }
+    identifier(id)
+}
+/// A registration is identified by its properties, never by its filename.
+pub(crate) fn repository_key(doc: &Document) -> Result<&str> {
+    let key = doc.metadata["repo_id"]
+        .as_str()
+        .context("Missing repository key")?;
+    identifier(key)?;
+    ensure!(
+        doc.kind == "repository"
+            && doc.id.as_deref().and_then(|id| id.strip_prefix("REPO-")) == Some(key),
+        "Repository record identity mismatch at {}",
+        doc.path
+    );
+    Ok(key)
+}
+
 pub fn link(d: &Document) -> String {
     format!("[[{}]]", d.path.strip_suffix(".md").unwrap_or(&d.path))
 }
@@ -74,7 +96,7 @@ pub(crate) fn parse_document(path: &str, text: &str) -> Result<Document> {
     Ok(document(path, text, metadata, body))
 }
 
-fn document(path: &str, text: &str, metadata: Value, body: String) -> Document {
+pub(crate) fn document(path: &str, text: &str, metadata: Value, body: String) -> Document {
     Document {
         path: path.into(),
         title: metadata["title"].as_str().unwrap_or(path).into(),
@@ -225,11 +247,55 @@ pub(crate) fn record_shape(d: &Document) -> Result<()> {
     Ok(())
 }
 
+/// Inventory asks whether the note could describe an execution. It never
+/// establishes validity. All three signals are independent of the run ID.
+pub(crate) fn execution_claim(m: &Value) -> bool {
+    m["type"] == "test_run" || frozen_claim(&m["execution_scope"]) || legacy_claim(m)
+}
+
+fn frozen_claim(scope: &Value) -> bool {
+    let Some(fields) = scope.as_object() else {
+        return false;
+    };
+    // The envelope identifies the claim even if a case entry is broken.
+    // A surviving case snapshot also works without any envelope headers.
+    // Any three envelope fields survive the loss of one independent
+    // field. A lone cases list or a build/schema pair is insufficient.
+    if ["schema", "build", "evidence", "cases"]
+        .iter()
+        .filter(|key| fields.contains_key(**key))
+        .count()
+        >= 3
+    {
+        return true;
+    }
+    scope["cases"].as_object().is_some_and(|cases| {
+        cases.values().any(|case| {
+            (case.get("version").is_some() || case.get("sha256").is_some())
+                && (case.get("criteria").is_some() || case.get("requirements").is_some())
+        })
+    })
+}
+
+fn legacy_claim(m: &Value) -> bool {
+    // Scope plus independent execution markers. A UAT case list or a
+    // result on an unrelated document is insufficient on its own.
+    let scope = ["cases", "requirement_versions"]
+        .iter()
+        .filter(|key| m.get(**key).is_some())
+        .count();
+    let markers = ["executed_at", "executed_by", "result"]
+        .iter()
+        .filter(|key| m.get(**key).is_some())
+        .count();
+    scope > 0 && scope + markers >= 3
+}
+
 pub struct Records {
     pub workspace: Workspace,
     pub active: Vec<Document>,
     all: Vec<String>,
-    candidate_path: Option<String>,
+    pub(crate) candidate_path: Option<String>,
     pub(crate) invalid: Vec<(Document, String)>,
 }
 impl Records {
@@ -273,16 +339,20 @@ impl Records {
                 let d = match parsed {
                     Ok(d) => d,
                     Err(error) => {
-                        if unique_ids || path == SETTINGS || path == "00_Governance/Project.md" {
+                        let yaml = parse_note(&text);
+                        if (unique_ids && !yaml.as_ref().is_ok_and(|(m, _)| execution_claim(m)))
+                            || path == SETTINGS
+                            || path == "00_Governance/Project.md"
+                        {
                             return Err(error);
                         }
                         // General YAML can identify a note even when its flat Properties are invalid.
                         // Keep its identity and edges for scope checks, never as a usable record.
-                        let (meta, body) = parse_note(&text).with_context(|| {
+                        let (meta, body) = yaml.with_context(|| {
                             format!("Cannot establish record scope for {path}: {error:#}")
                         })?;
                         ensure!(
-                            meta["type"].is_string()
+                            (meta["type"].is_string() || execution_claim(&meta))
                                 && meta["type"] != "question"
                                 && meta.get("clarification_schema").is_none()
                                 && meta["type"] != crate::reviews::KIND
@@ -297,24 +367,74 @@ impl Records {
                         continue;
                     }
                 };
-                if !truth(&d.metadata["id"]) {
+                if !execution_claim(&d.metadata) && !truth(&d.metadata["id"]) {
                     continue;
                 }
                 active.push(d);
             }
         }
-        let records = Self {
+        let mut records = Self {
             workspace: workspace.clone(),
             active,
             all,
             invalid,
             candidate_path: None,
         };
+        records.index_executions();
         if unique_ids {
             records.ensure_unique_ids()?;
         }
         Ok(records)
     }
+    // An execution can be evidence against a pass even when it cannot
+    // be addressed by ID. Preserve its document and error for selection,
+    // without exposing it as an active record or a usable link target.
+    pub(crate) fn index_executions(&mut self) {
+        let mut ids = BTreeSet::new();
+        let mut duplicates = BTreeSet::new();
+        for id in self
+            .active
+            .iter()
+            .chain(self.invalid.iter().map(|(d, _)| d))
+            .filter_map(|d| d.id.as_ref())
+        {
+            if !ids.insert(id.clone()) {
+                duplicates.insert(id.clone());
+            }
+        }
+        for d in std::mem::take(&mut self.active) {
+            if execution_claim(&d.metadata) {
+                let error = match d.id.as_deref() {
+                    _ if d.kind != "test_run" => Some("Invalid execution record type".to_owned()),
+                    Some(id) if identifier(id).is_ok() => duplicates
+                        .contains(id)
+                        .then(|| format!("Duplicate document ID: {id}")),
+                    _ => Some("Test run requires a valid ID".to_string()),
+                };
+                if let Some(reason) = error {
+                    let error = format!("{}: {reason}", d.path);
+                    self.invalid.push((d, error));
+                    continue;
+                }
+            }
+            self.active.push(d);
+        }
+    }
+
+    pub(crate) fn execution_inventory(&self) -> impl Iterator<Item = &Document> {
+        self.execution_claims_from(&self.active)
+    }
+
+    pub(crate) fn execution_claims_from<'a>(
+        &'a self,
+        selected: &'a [Document],
+    ) -> impl Iterator<Item = &'a Document> {
+        selected
+            .iter()
+            .chain(self.invalid.iter().map(|(d, _)| d))
+            .filter(|d| execution_claim(&d.metadata))
+    }
+
     pub(crate) fn ensure_unique_ids(&self) -> Result<()> {
         let mut ids = BTreeSet::new();
         for id in self.active.iter().filter_map(|d| d.id.as_ref()) {
@@ -322,6 +442,12 @@ impl Records {
         }
         Ok(())
     }
+    pub(crate) fn repository(&self, key: &str) -> Result<&Document> {
+        let d = self.by_id(&format!("REPO-{key}"))?;
+        repository_key(d)?;
+        Ok(d)
+    }
+
     pub fn by_id(&self, id: &str) -> Result<&Document> {
         if let Some((_, error)) = self
             .invalid
@@ -482,8 +608,25 @@ impl Records {
         }
         Ok(())
     }
+    /// Only typed values adopt IDs. Explicit file/wiki links keep path semantics.
+    pub(crate) fn dependency_path(&self, reference: &str) -> Result<String> {
+        let id = reference_target(reference);
+        if !reference.starts_with("[[")
+            && !id.contains('/')
+            && !id.ends_with(".md")
+            && (self
+                .active
+                .iter()
+                .chain(self.invalid.iter().map(|(d, _)| d))
+                .any(|d| d.id.as_deref() == Some(id))
+                || id.contains('-') && identifier(id).is_ok())
+        {
+            return Ok(self.by_id(id)?.path.clone());
+        }
+        self.resolve_path(reference)
+    }
     pub fn resolve(&self, reference: &str) -> Result<Document> {
-        let path = self.resolve_path(reference)?;
+        let path = self.dependency_path(reference)?;
         self.require_usable(&path)?;
         if let Some(document) = self.active.iter().find(|d| d.path == path) {
             return Ok(document.clone());
@@ -719,4 +862,78 @@ pub fn positive_version(meta: &Value) -> Result<i64> {
         .context("Positive integer document version required")?;
     ensure!(version > 0, "Positive integer document version required");
     Ok(version)
+}
+
+#[cfg(test)]
+mod execution_inventory_tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn frozen_claim_survives_every_outer_field_subset() {
+        let case = json!({"version":1,"sha256":"1".repeat(64),"criteria":{},"requirements":[format!("REQ-1@1:{}", "2".repeat(64))]});
+        let full = json!({"schema":1,"cases":{"TC-1":case},"build":"v1","evidence":{"proof.md":"3".repeat(64)}});
+        let fields = [
+            "id",
+            "cases",
+            "executed_by",
+            "environment",
+            "build",
+            "requirement_versions",
+            "result",
+            "executed_at",
+            "evidence",
+        ];
+        for scope in [
+            full,
+            json!({"cases":{"TC-1":case}}),
+            json!({"schema":1,"build":"v1","cases":{"TC-1":false}}),
+            json!({"cases":{"TC-1":false},"build":"v1","evidence":{}}),
+        ] {
+            for kind in [
+                None,
+                Some(json!("test_run")),
+                Some(json!("testcase")),
+                Some(json!("Reference")),
+                Some(json!(false)),
+                Some(Value::Null),
+            ] {
+                for mask in 0..(1 << fields.len()) {
+                    for malformed in [json!(false), Value::Null, json!({}), json!(" ")] {
+                        let mut event = json!({"execution_scope":scope});
+                        if let Some(k) = &kind {
+                            event["type"] = k.clone();
+                        }
+                        for (i, key) in fields.iter().enumerate() {
+                            if mask & (1 << i) != 0 {
+                                event[*key] = malformed.clone();
+                            }
+                        }
+                        assert!(execution_claim(&event), "{event}");
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn distinguish_execution_evidence_from_unrelated_properties() {
+        for m in [
+            json!({"type":"test_run"}),
+            json!({"cases":["TC-1"],"requirement_versions":[],"result":"failed"}),
+            json!({"type":"Reference","executed_at":"bad","result":"failed","cases":["TC-1"]}),
+            json!({"type":"testcase","requirement_versions":[],"result":"failed","executed_by":"QA"}),
+        ] {
+            assert!(execution_claim(&m), "{m}");
+        }
+        for m in [
+            json!({"type":"testcase","id":"TC-1","requirements":["REQ-1"]}),
+            json!({"type":"Reference","execution_scope":{"cases":{"example":"notes"}}}),
+            json!({"type":"uat","cases":["TC-1"],"result":"accepted","evidence":[]}),
+            json!({"type":"Reference","execution_scope":{"schema":1,"build":"x"},"result":"failed"}),
+            json!({"type":"Reference","executed_by":"QA","executed_at":"yesterday","result":"failed"}),
+        ] {
+            assert!(!execution_claim(&m), "{m}");
+        }
+    }
 }

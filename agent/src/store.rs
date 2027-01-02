@@ -40,7 +40,20 @@ fn call_record(r: &rusqlite::Row<'_>) -> rusqlite::Result<CallRecord> {
     })
 }
 
+// Per-document append-only stream shares the save transaction, outside UUID
+// conversations. Deleting a conversation cannot erase a document receipt.
+fn claim_stream(path: &str) -> String {
+    format!("claims:{}", crate::workspace::hash(path.as_bytes()))
+}
 impl Store {
+    pub(crate) fn claim_receipt(&self, path: &str) -> Result<Option<crate::claims::Receipt>> {
+        use rusqlite::OptionalExtension;
+        let db = self.conn.lock().unwrap();
+        let raw:Option<String>=db.query_row("SELECT result FROM ledger WHERE session=?1 AND name='claim_snapshot' AND status='completed' ORDER BY id DESC LIMIT 1",[claim_stream(path)],|row|row.get(0)).optional()?;
+        raw.map(|r| serde_json::from_str(&r).map_err(Into::into))
+            .transpose()
+    }
+
     pub(crate) fn read_only(path: &Path) -> Result<Self> {
         let conn = Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
         Ok(Self {
@@ -81,6 +94,12 @@ impl Store {
             .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
             .collect::<std::result::Result<Vec<_>, _>>()?)
     }
+    pub fn latest_receipt(&self, session: &str) -> Result<Option<CallRecord>> {
+        use rusqlite::OptionalExtension;
+        Ok(self.conn.lock().unwrap().query_row(
+            "SELECT call_id,name,arguments,status,result FROM ledger WHERE session=?1 AND status!='started' ORDER BY id DESC LIMIT 1",
+            [session],call_record).optional()?)
+    }
     /// Local audit evidence. Never interprets, resolves or replays a tool call.
     pub fn calls(&self, session: &str) -> Result<Vec<CallRecord>> {
         const AUDIT_LIMIT: u32 = 10_000;
@@ -118,14 +137,20 @@ impl Store {
         let mut statement = connection.prepare(
             "SELECT name,arguments,result FROM ledger
              WHERE session=?1 AND status='completed' AND result IS NOT NULL
-               AND name IN ('write_draft','delegate_research','pm')",
+               AND name IN ('write_draft','propose_decision','delegate_research','pm')",
         )?;
         let mut rows = statement.query([session])?;
         while let Some(row) = rows.next()? {
             let name: String = row.get(0)?;
             let result: serde_json::Value = serde_json::from_str(&row.get::<_, String>(2)?)?;
+            let result = if name == "pm" && result["status"] == "completed" {
+                &result["result"]
+            } else {
+                &result
+            };
             let published = match name.as_str() {
-                "write_draft" => result["status"] == "draft_saved",
+                "write_draft" => matches!(result["status"].as_str(), Some("draft_saved" | "saved")),
+                "propose_decision" => result["status"] == "published",
                 "delegate_research" => result["status"] == "research_recorded",
                 "pm" if result["project_written"] == true
                     || result["imported"].as_u64().is_some_and(|n| n > 0) =>
@@ -142,7 +167,10 @@ impl Store {
                             .is_some_and(|reports| !reports.is_empty()),
                         Some("settings") => {
                             result["settings"].is_object()
-                                && args["args"].as_array().is_some_and(|args| !args.is_empty())
+                                && (args["args"].as_array().is_some_and(|args| !args.is_empty())
+                                    || args["args"]
+                                        .as_object()
+                                        .is_some_and(|args| !args.is_empty()))
                         }
                         _ => false,
                     }
@@ -178,6 +206,27 @@ impl Store {
         self.conn.lock().unwrap().execute("INSERT INTO ledger(session,call_id,name,arguments,status) VALUES (?1,?2,?3,?4,'started')",params![session,id,name,args])?;
         Ok(())
     }
+    // Pure tools and captured user replies have no uncertain dispatch window.
+    pub(crate) fn record_local(
+        &self,
+        state: &crate::runtime::Session,
+        call: &crate::provider::Call,
+        result: &str,
+    ) -> Result<()> {
+        let mut conn = self.conn.lock().unwrap();
+        let tx = conn.transaction()?;
+        tx.execute("INSERT INTO ledger(session,call_id,name,arguments,status,result) VALUES (?1,?2,?3,?4,'completed',?5)",params![state.id,call.local_id(),call.name,call.arguments,result])?;
+        tx.execute(
+            SAVE_SESSION,
+            params![
+                state.id,
+                chrono::Utc::now().to_rfc3339(),
+                serde_json::to_string(state)?
+            ],
+        )?;
+        tx.commit()?;
+        Ok(())
+    }
     pub(crate) fn begin_question_round(
         &self,
         session: &str,
@@ -209,6 +258,28 @@ impl Store {
             tx.execute("UPDATE ledger SET status=?1,result=?2 WHERE session=?3 AND call_id=?4 AND status='started'", params![status, result, session, id])? == 1,
             "Missing started tool receipt"
         );
+        // Local trust anchors contain no session data and outlive Chat deletion.
+        if status == "completed"
+            && result.contains("claim_proof")
+            && tx.query_row(
+                "SELECT name FROM ledger WHERE session=?1 AND call_id=?2",
+                params![session, id],
+                |r| r.get::<_, String>(0),
+            )? == "write_draft"
+        {
+            let saved: serde_json::Value = serde_json::from_str(result)?;
+            if saved["status"] == "saved"
+                && saved["review"] == "supported"
+                && !saved["claim_proof"].is_null()
+            {
+                let proof: crate::claims::Receipt =
+                    serde_json::from_value(saved["claim_proof"].clone())?;
+                let path = saved["document"]["path"]
+                    .as_str()
+                    .ok_or_else(|| anyhow::anyhow!("Missing claim target"))?;
+                tx.execute("INSERT INTO ledger(session,call_id,name,arguments,status,result) VALUES(?1,?2,'claim_snapshot','{}','completed',?3)",params![claim_stream(path),id,serde_json::to_string(&proof)?])?;
+            }
+        }
         tx.execute(
             SAVE_SESSION,
             params![

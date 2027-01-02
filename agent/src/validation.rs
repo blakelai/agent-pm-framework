@@ -1,4 +1,5 @@
 //! Deterministic readiness and provenance checks; findings never establish approval.
+use crate::traceability::ProofUse;
 use crate::{
     baselines, governance,
     locale::Catalog,
@@ -71,6 +72,7 @@ fn managed(path: &str) -> bool {
 }
 fn scan(workspace: &Workspace, paths: &[String], findings: &mut Findings) -> Records {
     let mut active = vec![];
+    let mut invalid_runs = vec![];
     let mut ids = BTreeSet::new();
     for folder in records::MANAGED {
         for path in paths
@@ -99,15 +101,36 @@ fn scan(workspace: &Workspace, paths: &[String], findings: &mut Findings) -> Rec
             else {
                 // The Properties error remains visible. A readable YAML string ID still
                 // participates in collision detection, without admitting the record.
-                if let Ok((meta, _)) = crate::workspace::parse_note(&text)
-                    && let Some(id) = meta["id"].as_str().filter(|id| !id.is_empty())
-                    && !ids.insert(id.to_owned())
-                {
-                    findings.error("DUPLICATE_ID", path, id);
+                if let Ok((meta, body)) = crate::workspace::parse_note(&text) {
+                    if let Some(id) = meta["id"].as_str().filter(|id| !id.is_empty())
+                        && !ids.insert(id.to_owned())
+                    {
+                        findings.error("DUPLICATE_ID", path, id);
+                    }
+                    if records::execution_claim(&meta) {
+                        invalid_runs.push((
+                            records::document(path, &text, meta, body),
+                            format!("Invalid Test-Run properties: {path}"),
+                        ));
+                    }
                 }
                 continue;
             };
             findings.check("PROPERTY_TYPE", path, records::record_shape(&d));
+            if records::execution_claim(&d.metadata) && d.kind != "test_run" {
+                findings.error("TEST_RECORD", path, "Invalid execution record type");
+                active.push(d);
+                continue;
+            }
+            if d.kind == "test_run"
+                && d.id
+                    .as_deref()
+                    .is_none_or(|id| records::identifier(id).is_err())
+            {
+                findings.error("TEST_RECORD", path, "Test run requires a valid ID");
+                active.push(d);
+                continue;
+            }
             if !truth(&d.metadata["id"]) {
                 continue;
             }
@@ -122,7 +145,7 @@ fn scan(workspace: &Workspace, paths: &[String], findings: &mut Findings) -> Rec
             active.push(d);
         }
     }
-    Records::for_validation(
+    let mut records = Records::for_validation(
         workspace,
         active,
         paths
@@ -130,12 +153,16 @@ fn scan(workspace: &Workspace, paths: &[String], findings: &mut Findings) -> Rec
             .filter(|p| !Path::new(p).starts_with(crate::vault_paths::WITHDRAWAL_ARCHIVE))
             .cloned()
             .collect(),
-    )
+    );
+    records.invalid = invalid_runs;
+    records.index_executions();
+    records
 }
 fn property_types(d: &Document, findings: &mut Findings) {
     let path = &d.path;
     for field in [
         "parents",
+        "basis",
         "evidence",
         "depends_on",
         "contexts",
@@ -148,6 +175,7 @@ fn property_types(d: &Document, findings: &mut Findings) {
         "test_runs",
         "covers_ac",
         "ac_coverage",
+        "ac_requirements",
     ] {
         if let Some(value) = d.metadata.get(field) {
             if !value.is_array() {
@@ -226,8 +254,30 @@ fn property_wiki_refs<'a>(value: &'a Value, refs: &mut Vec<&'a str>) {
     }
 }
 
-fn has_block_anchor(body: &str, anchor: &str) -> bool {
-    Prose::new(body).block_anchors().any(|(_, id)| id == anchor)
+fn block_link(records: &Records, d: &Document, path: &str, fragment: &str) -> Result<bool> {
+    let Some(anchor) = fragment.strip_prefix('^') else {
+        return Ok(false);
+    };
+    let count = |body: &str| {
+        Prose::new(body)
+            .block_anchors()
+            .filter(|(_, id)| *id == anchor)
+            .count()
+    };
+    let found = if path == d.path {
+        count(&d.body)
+    } else if let Some(t) = records.active.iter().find(|t| t.path == path) {
+        count(&t.body)
+    } else {
+        let text = profile::read_text(&records.workspace, path)?;
+        count(profile::frontmatter(&text)?.1)
+    };
+    if found == 0 && traceability::retired::matches(records, d, path, fragment) {
+        return Ok(true);
+    }
+    ensure!(found > 0, "Block reference not found");
+    ensure!(found == 1, "Ambiguous block reference");
+    Ok(false)
 }
 
 fn linked_paths(
@@ -253,6 +303,7 @@ fn linked_paths(
         .map(|r| (r, false))
         .chain(links.map(|r| (r, true)))
     {
+        let mut retired = false;
         findings.check(
             "LINK",
             &d.path,
@@ -268,23 +319,19 @@ fn linked_paths(
                 );
                 let (target, _) = records::split_wiki_alias(reference);
                 paths.insert(path.clone());
-                if let Some((_, anchor)) = target.split_once("#^") {
-                    let found = if path == d.path {
-                        has_block_anchor(&d.body, anchor)
-                    } else if let Some(target) =
-                        records.active.iter().find(|record| record.path == path)
-                    {
-                        has_block_anchor(&target.body, anchor)
-                    } else {
-                        let text = profile::read_text(&records.workspace, &path)?;
-                        let (_, body) = profile::frontmatter(&text)?;
-                        has_block_anchor(body, anchor)
-                    };
-                    ensure!(found, "Block reference not found");
+                if let Some((_, fragment)) = target.split_once('#') {
+                    retired = block_link(records, d, &path, fragment)?;
                 }
                 Ok(())
             })(),
         );
+        if retired {
+            findings.warn(
+                "SOURCE_BLOCK_STALE",
+                &d.path,
+                format!("Recheck retired block {reference}"),
+            );
+        }
     }
     // Markdown file links are relative to the containing note. External URLs
     // and anchors without a file do not introduce a Vault document dependency.
@@ -293,7 +340,7 @@ fn linked_paths(
         let Event::Start(Tag::Link { dest_url, .. }) = &event else {
             continue;
         };
-        let Some((file, _)) = crate::markdown::local_document_link(&event) else {
+        let Some((file, suffix)) = crate::markdown::local_document_link(&event) else {
             continue;
         };
         if !planned_question && !file.ends_with(".md") {
@@ -317,6 +364,20 @@ fn linked_paths(
             resolved
         };
         if let Some(path) = findings.check("LINK", &d.path, resolved) {
+            if file.ends_with(".md")
+                && let Some((_, fragment)) = suffix.split_once('#')
+                && findings.check(
+                    "LINK",
+                    &d.path,
+                    block_link(records, d, &path, &crate::okf::decode(fragment)),
+                ) == Some(true)
+            {
+                findings.warn(
+                    "SOURCE_BLOCK_STALE",
+                    &d.path,
+                    format!("Recheck retired block {dest_url}"),
+                );
+            }
             paths.insert(path);
         }
     }
@@ -366,6 +427,208 @@ fn agent_document(path: &str) -> bool {
         ]
         .contains(&path)
 }
+fn context_gap(records: &Records, d: &Document) -> Option<DraftGap> {
+    if d.metadata
+        .get("contexts")
+        .is_some_and(|v| !v.as_array().is_some_and(Vec::is_empty))
+    {
+        return None; // Invalid types and declared references use strict validation.
+    }
+    let mut available = records
+        .active
+        .iter()
+        .filter(|doc| doc.kind == "glossary")
+        .filter_map(|doc| doc.metadata["context"].as_str())
+        .filter(|name| name.len() <= 128 && glossary_for(records, name).is_ok_and(|g| g.is_some()))
+        .take(12)
+        .collect::<Vec<_>>();
+    available.sort_unstable();
+    Some(DraftGap {
+        code: "CONTEXT",
+        field: DraftField::Contexts,
+        repair: format!(
+            "Read CONTEXT-MAP.md and inspect project glossary contexts (up to 12): {available:?}. Cite the applicable glossary. Use its read source_ref in metadata.contexts for Chat, or its context ID in a Vault note. If absent, draft an evidence-supported glossary from project sources first. Ask only about material ambiguity. Required before promotion."
+        ),
+    })
+}
+
+pub(crate) fn glossary_for<'a>(records: &'a Records, name: &str) -> Result<Option<&'a Document>> {
+    ensure!(!name.trim().is_empty(), "Invalid glossary context");
+    let matching = |d: &&Document| d.kind == "glossary" && d.metadata["context"] == name;
+    let mut found = records.active.iter().filter(matching);
+    let first = found.next();
+    ensure!(
+        found.next().is_none() && !records.invalid.iter().map(|(d, _)| d).any(|d| matching(&d)),
+        "Ambiguous or invalid glossary {name}"
+    );
+    if let Some(doc) = first {
+        records.require_usable(&doc.path)?;
+    }
+    Ok(first)
+}
+
+/// Declared terminology is a direct basis. Reject any conflicting pin
+/// even when another citation supplies the current hash.
+pub(crate) fn glossary_pinned(doc: &Document, pins: &[Value]) -> Result<bool> {
+    let mut supplied = false;
+    for pin in pins.iter().filter(|p| p["path"] == doc.path) {
+        ensure!(
+            pin["sha256"] == doc.hash,
+            "Glossary changed: {}. Reread and cite the current glossary.",
+            doc.path
+        );
+        supplied = true;
+    }
+    Ok(supplied)
+}
+
+#[derive(Serialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum DraftField {
+    Contexts,
+    Owner,
+    Parents,
+    Evidence,
+    PendingDecisions,
+}
+
+/// Only construct a saveable report after the complete candidate passed the
+/// scoped overlay. Invalid structure or proof returns an error, never "ready".
+#[derive(Serialize)]
+pub(crate) struct ValidationReport {
+    subject: String,
+    candidate_sha256: String,
+    can_save: bool,
+    pub requires_review: bool,
+    pub gaps: Vec<DraftGap>,
+    findings: Vec<Finding>,
+    related_records: BTreeSet<String>,
+    proof: &'static str,
+    blocked_operations: Vec<&'static str>,
+    pub affected_documents: Vec<String>,
+}
+impl ValidationReport {
+    pub fn readiness(&self) -> &'static str {
+        if self.gaps.is_empty() {
+            "ready"
+        } else {
+            "partial"
+        }
+    }
+    pub fn draft(w: &Workspace, packet: &crate::grounding::Packet, args: &Value) -> Result<Self> {
+        let mut records = Records::for_edit(w)?;
+        let doc = crate::records::parse_document(&packet.path, &packet.candidate)?;
+        records.overlay(&doc);
+        let mut checks = Findings::default();
+        let related_records = change_references(&records, &doc, &mut checks);
+        let policy = DraftPolicy {
+            recorded_holds: None,
+            delivery_focused: w.delivery_focused()?,
+            allow_partial: true,
+        };
+        let language = crate::locale::language_tag(&w.language()?)?;
+        inspect_record(
+            &records,
+            ProofUse::Current,
+            policy,
+            &doc,
+            Some(&language),
+            &glossaries(&records),
+            &mut checks,
+        );
+        let findings = checks.0;
+        for finding in findings.iter().filter(|f| f.level == "ERROR") {
+            ensure!(
+                provisional_draft(&doc)
+                    && matches!(
+                        finding.code,
+                        "OWNERSHIP" | "EVIDENCE_REQUIRED" | "TRACEABILITY"
+                    ),
+                "{}: {}: {}",
+                finding.file,
+                finding.code,
+                finding.message
+            );
+        }
+        let expected = args["expected_hash"].as_str();
+        let requires_review = expected != Some(&packet.candidate_sha256)
+            && !crate::draft_lifecycle::status_repair(w, &doc.path, expected, &packet.candidate)?;
+        let mut gaps = draft_gaps(&records, &doc);
+        for f in &findings {
+            if f.level == "ERROR" && !gaps.iter().any(|g| g.code == f.code) {
+                gaps.push(DraftGap {
+                    code: f.code,
+                    field: if f.code == "OWNERSHIP" {
+                        DraftField::Owner
+                    } else {
+                        DraftField::Parents
+                    },
+                    repair: f.message.clone(),
+                });
+            }
+        }
+        let affected_documents = records
+            .active
+            .iter()
+            .filter(|d| {
+                d.path != doc.path
+                    && change_references(&records, d, &mut Findings::default()).contains(&doc.path)
+            })
+            .map(|d| d.path.clone())
+            .collect();
+        let blocked_operations = if gaps.is_empty() {
+            vec![]
+        } else {
+            vec!["rely_on_incomplete_scope", "promote"]
+        };
+        Ok(Self {
+            subject: doc.path,
+            candidate_sha256: packet.candidate_sha256.clone(),
+            can_save: true,
+            findings,
+            related_records,
+            proof: "current_candidate_and_pins",
+            requires_review,
+            gaps,
+            blocked_operations,
+            affected_documents,
+        })
+    }
+}
+
+#[derive(Serialize)]
+pub(crate) struct DraftGap {
+    pub code: &'static str,
+    pub field: DraftField,
+    pub repair: String,
+}
+
+// Only declared dependencies of this candidate. A valid inherited product
+// chain deliberately returns an empty slice from evidence_links.
+pub(crate) fn draft_gaps(records: &Records, d: &Document) -> Vec<DraftGap> {
+    let mut gaps = vec![];
+    if d.metadata["pending_decisions"]
+        .as_array()
+        .is_some_and(|p| !p.is_empty())
+    {
+        gaps.push(DraftGap {code:"PENDING_DECISIONS",field:DraftField::PendingDecisions,repair:"Keep the referenced decisions unknown. Resolve and adopt them before relying on dependent claims.".into()});
+    }
+    if !matches!(d.kind.as_str(), "brd" | "prd" | "requirement" | "pbi") {
+        return gaps;
+    }
+    if let Some(gap) = context_gap(records, d) {
+        gaps.push(gap);
+    }
+    if let Err(e) = traceability::evidence_links(records, d) {
+        gaps.push(DraftGap {
+            code:"EVIDENCE_REQUIRED",
+            field:DraftField::Evidence,
+            repair:format!("{e:#}. Cite the applicable original range or repair the verified parent chain. Include selected EVD records and originals in citations."),
+        });
+    }
+    gaps
+}
+
 fn context_names(m: &Value) -> Vec<&str> {
     m["contexts"]
         .as_array()
@@ -374,7 +637,12 @@ fn context_names(m: &Value) -> Vec<&str> {
         .filter_map(Value::as_str)
         .collect()
 }
-fn terminology(d: &Document, contexts: &BTreeMap<String, Glossary<'_>>, findings: &mut Findings) {
+fn terminology(
+    records: &Records,
+    d: &Document,
+    contexts: &BTreeMap<String, Glossary<'_>>,
+    findings: &mut Findings,
+) {
     let names = context_names(&d.metadata);
     let multi = names.iter().copied().collect::<BTreeSet<_>>().len() > 1;
     if multi {
@@ -387,6 +655,10 @@ fn terminology(d: &Document, contexts: &BTreeMap<String, Glossary<'_>>, findings
         .collect::<Vec<_>>()
         .join("\n");
     for name in names {
+        if let Err(error) = glossary_for(records, name) {
+            findings.error("CONTEXT", &d.path, error.to_string());
+            continue;
+        }
         let Some(glossary) = contexts.get(name) else {
             findings.error("CONTEXT", &d.path, format!("Unknown context: {name}"));
             continue;
@@ -441,6 +713,7 @@ pub(crate) const ENABLER_ORIGINS: &[&str] = &[
 
 fn pbi(
     records: &Records,
+    usage: ProofUse,
     d: &Document,
     parents: &[Document],
     contexts: &BTreeMap<String, Glossary<'_>>,
@@ -463,12 +736,7 @@ fn pbi(
             "Feature/migration work needs atomic requirements",
         );
     }
-    let allowed: &[&str] = match work {
-        "bug" => &["issue", "requirement"],
-        "enabler" => ENABLER_ORIGINS,
-        "spike" => &["question"],
-        _ => &[],
-    };
+    let allowed = traceability::Relation::Origins.expected(d);
     if !allowed.is_empty() {
         findings.check(
             "WORK_ORIGIN",
@@ -553,20 +821,53 @@ fn pbi(
     }
     for field in ["acceptance_evidence", "dod_evidence"] {
         findings.check(
-            "DONE_EVIDENCE",
+            if field == "acceptance_evidence"
+                && traceability::requires_case(work)
+                && usage != ProofUse::Recorded
+            {
+                "DONE_TEST_RESULTS"
+            } else {
+                "DONE_EVIDENCE"
+            },
             &d.path,
-            require_targets(records, m.get(field), &[], &format!("Missing {field}")),
+            if usage == ProofUse::Recorded {
+                require_targets(records, m.get(field), &[], &format!("Missing {field}"))
+            } else {
+                crate::delivery::completion(records, d, field)
+            },
         );
     }
     if !traceability::requires_case(work) {
         return;
     }
-    let Some(links) = findings.check("AC_COVERAGE", &d.path, traceability::item_facts(records, d))
-    else {
+    let Some(links) = findings.check(
+        "AC_COVERAGE",
+        &d.path,
+        traceability::facts_for(records, d, usage),
+    ) else {
         return;
     };
+    if usage == ProofUse::Recorded
+        && links.errors.is_empty()
+        && let Err(e) = traceability::acceptance(records, d)
+    {
+        findings.warn(
+            "AC_SCOPE",
+            &d.path,
+            format!("Recorded evidence only. Review before reuse. {e}"),
+        );
+    }
     for error in links.errors {
         findings.error("AC_COVERAGE", &d.path, error);
+    }
+    if usage != ProofUse::Recorded && requirements.len() > 1 {
+        for ac in &acs {
+            findings.check(
+                "AC_SCOPE",
+                &d.path,
+                traceability::criterion_requirements(records, d, ac),
+            );
+        }
     }
     let mapped: BTreeSet<_> = links.designs.keys().cloned().collect();
     if mapped != acs {
@@ -576,18 +877,18 @@ fn pbi(
             "Not all acceptance criteria are covered",
         );
     }
-    if ["feature", "migration"].contains(&work) && !requirements.is_empty() {
+    if ["feature", "migration"].contains(&work) && !requirements.is_empty()
+        || work == "bug" && usage != ProofUse::Recorded
+    {
         findings.check(
             "DONE_TEST_RESULTS",
             &d.path,
             (|| -> Result<()> {
-                let baseline = m["baseline_id"]
-                    .as_str()
-                    .context("Executing feature/migration work must pin baseline_id")?;
+                let baseline = m["baseline_id"].as_str();
                 let pinned = requirements
                     .iter()
                     .map(|d| {
-                        baselines::pinned_document(records, baseline, d.id.as_deref().unwrap())
+                        if let Some(id)=baseline{baselines::pinned_document(records, id, d.id.as_deref().unwrap())}else{Ok(d.clone())}
                     })
                     .collect::<Result<Vec<_>>>()?;
                 let case_ids: BTreeSet<_> = links
@@ -601,7 +902,21 @@ fn pbi(
                     .map(|id| records.by_id(id).cloned())
                     .collect::<Result<Vec<_>>>()?;
                 let runs = records.targets(m.get("acceptance_evidence"), &["test_run"])?;
-                let latest = traceability::latest_results_from(records, &cases, &pinned, &runs)?;
+                // The attachment records which evidence was accepted. Only
+                // historical inspection may restrict selection to that list.
+                let candidates: Vec<_> = match usage {
+                    ProofUse::Current | ProofUse::Candidate(_,_) => records.execution_inventory().collect(),
+                    ProofUse::Recorded => runs.iter().collect(),
+                };
+                let mut latest = traceability::results_for(
+                    records,
+                    &cases,
+                    &pinned,
+                    candidates,
+                    usage,
+                    baseline,
+                )?;
+                latest.retain(|_, winner| runs.iter().any(|linked| linked.path == winner.path));
                 ensure!(
                     latest.values().all(|r| r.metadata["result"] == "passed")
                         && links
@@ -614,7 +929,7 @@ fn pbi(
                             .iter()
                             .all(|(ac, ids)| links.explicit.contains_key(ac)
                                 || ids.iter().any(|id| latest.contains_key(id))),
-                    "AC lacks an actual passing run for its execution baseline"
+                    "Latest applicable test result must pass and appear in acceptance_evidence for every required AC"
                 );
                 Ok(())
             })(),
@@ -722,7 +1037,7 @@ fn source(records: &Records, d: &Document, findings: &mut Findings) {
     if truth(&m["repo_id"]) {
         let checked = (|| -> Result<()> {
             let repo_id = records::string(m, "repo_id")?;
-            let repo = records.by_id(&format!("REPO-{repo_id}"))?;
+            let repo = records.repository(&repo_id)?;
             let root = repository_root(w, repo)?;
             let relative = records::string(m, "source_path")?;
             let current = Workspace::at(root).path(&relative)?;
@@ -794,9 +1109,8 @@ fn source(records: &Records, d: &Document, findings: &mut Findings) {
     }
 }
 
-/// Only the document's administrative owner can be deferred. A recorded
-/// assignment, readiness or baseline keeps the ordinary ownership requirement.
-fn provisional_ownership_draft(d: &Document) -> bool {
+/// Assignment, readiness or baseline ends provisional treatment.
+fn provisional_draft(d: &Document) -> bool {
     let m = &d.metadata;
     if !m["sprint"].is_null()
         || !m["workflow_status"].is_null()
@@ -815,16 +1129,216 @@ fn provisional_ownership_draft(d: &Document) -> bool {
             && records::positive_version(m).is_ok()
     }
 }
+// Public provenance and recorded holds identify Questions to check. Only a
+// unique current source pin can satisfy the check. Coordinates are optional.
+fn pending_inventory(
+    records: &Records,
+    d: &Document,
+    recorded: Option<&BTreeSet<String>>,
+) -> Result<bool> {
+    let m = &d.metadata;
+    let declared = m.get("pending_decisions").is_some();
+    if !crate::draft_lifecycle::managed(m) {
+        return Ok(declared);
+    }
+    let references: BTreeSet<_> = traceability::recorded_paths(m)
+        .chain(recorded.into_iter().flatten().map(String::as_str))
+        .chain(
+            m["evidence_ranges"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|r| r["path"].as_str()),
+        )
+        .filter(|p| p.starts_with("07_Decisions/"))
+        .collect();
+    let open = records
+        .active
+        .iter()
+        .filter(|q| {
+            q.kind == "question"
+                && q.metadata["workflow_status"] == "open"
+                && q.metadata.get("clarification_schema").is_some()
+                && references.contains(q.path.as_str())
+        })
+        .collect::<Vec<_>>();
+    if open.is_empty() && !declared {
+        return Ok(false);
+    }
+    let parents = match d.kind.as_str() {
+        "brd" => Vec::new(),
+        // An open reference always requires validation, even if an editor
+        // removed advisory metadata. Closed pre-contract risk addenda retain
+        // their historical warning under the original discussion contract.
+        "delivery_plan" | "plan"
+            if crate::draft_lifecycle::discussion(m, &d.path) || !open.is_empty() =>
+        {
+            records.targets(m.get("parents"), &["brd"])?
+        }
+        kind if crate::grounding::design_parent(kind).is_some() => {
+            crate::claims::lineage::recorded_design(records, d)?
+        }
+        _ => return Ok(declared),
+    };
+
+    use crate::draft_lifecycle::{ConditionalPlan, conditional_plan};
+    let purpose = conditional_plan(m, &d.path);
+    let mut expected = BTreeMap::new();
+    for q in open {
+        let path = &q.path;
+        let context = crate::clarification::VerifiedDecisionContext::resolve(records, q)?;
+        let root = if purpose == Some(ConditionalPlan::Packages) {
+            // The operator confirmed the BRD bytes, including the full pending
+            // ledger. Earlier BRDs did not also list Questions as sources.
+            let parent = parents.first().context("Missing package BRD")?;
+            ensure!(
+                context.direct.contains(&parent.path),
+                "Package hold is outside its BRD"
+            );
+            BTreeSet::from([parent.path.clone()])
+        } else if let Some(root) = context.pending_roots(records, d, &parents)? {
+            root
+        } else {
+            continue;
+        };
+        let id = q.id.as_deref().context("Missing pending Question ID")?;
+        ensure!(
+            *path == format!("07_Decisions/{id}.md")
+                && m["sources"].as_array().is_some_and(|pins| {
+                    let mut matching = pins.iter().filter(|pin| pin["resource"] == *path);
+                    matching.next().is_some_and(|pin| pin["sha256"] == q.hash)
+                        && matching.next().is_none()
+                }),
+            "Invalid or stale pending Question pin for {id}"
+        );
+        expected.insert(id, (q, root));
+    }
+    if expected.is_empty() && !declared {
+        return Ok(false);
+    }
+    if matches!(d.kind.as_str(), "plan" | "delivery_plan") {
+        ensure!(
+            purpose.is_some(),
+            "Open decisions require an unassigned discussion, scoped proposal or confirmed package forecast"
+        );
+    }
+    let rows = m["pending_decisions"]
+        .as_array()
+        .context("Expected pending Question references")?;
+    ensure!(
+        !rows.is_empty() && m["doc_status"] == "draft",
+        "Expected a provisional document"
+    );
+    let mut questions = Vec::new();
+    for row in rows {
+        let id = records::string(row, "id")?;
+        let (q, root) = expected
+            .remove(id.as_str())
+            .with_context(|| format!("Unexpected, repeated or unpinned pending Question {id}"))?;
+        questions.push(q);
+        ensure!(
+            crate::clarification::matches_pending_roots(row, &root)
+                && row["question_sha256"] == q.hash
+                && row["question"] == q.title,
+            "Pending Question {id} changed. Review the current decision and revise the draft."
+        );
+    }
+    ensure!(
+        expected.is_empty(),
+        "Missing pending Questions: {:?}",
+        expected.keys()
+    );
+    match purpose {
+        Some(ConditionalPlan::Packages) => {
+            let pending = questions
+                .iter()
+                .map(|q| {
+                    Ok((
+                        records::string(&q.metadata, "id")?,
+                        q.title.clone(),
+                        q.hash.clone(),
+                    ))
+                })
+                .collect::<Result<Vec<_>>>()?;
+            let parent = parents
+                .first()
+                .context("Expected a BRD for package forecast")?;
+            let rendered = crate::grounding::package_forecast::render(
+                &records.workspace,
+                m,
+                &parent.path,
+                &pending,
+            )?;
+            ensure!(
+                rendered.trim() == d.body.trim(),
+                "Package forecast differs from the confirmed inputs"
+            );
+        }
+        Some(ConditionalPlan::Proposal) => {
+            ensure!(questions.len() == 1, "Expected a single scoped proposal");
+            crate::clarification::proposal_basis(records, questions[0], &d.path, |doc| {
+                m["sources"].as_array().is_some_and(|pins| {
+                    pins.iter()
+                        .any(|pin| pin["resource"] == doc.path && pin["sha256"] == doc.hash)
+                })
+            })?;
+        }
+        _ => crate::grounding::audit_holds(records, d, &questions)?,
+    }
+    Ok(true)
+}
+
+#[derive(Clone, Copy)]
+struct DraftPolicy<'a> {
+    recorded_holds: Option<&'a BTreeSet<String>>,
+    delivery_focused: bool,
+    allow_partial: bool,
+}
+impl DraftPolicy<'_> {
+    const STRICT: Self = Self {
+        recorded_holds: None,
+        delivery_focused: false,
+        allow_partial: false,
+    };
+}
+
 fn inspect_record(
     records: &Records,
-    delivery_focused: bool,
+    usage: ProofUse,
+    policy: DraftPolicy,
     d: &Document,
     language: Option<&str>,
     contexts: &BTreeMap<String, Glossary<'_>>,
     findings: &mut Findings,
 ) {
+    let delivery_focused = policy.delivery_focused;
     let m = &d.metadata;
     let kind = d.kind.as_str();
+    findings.check(
+        "CALCULATION",
+        &d.path,
+        crate::grounding::calculations::audit(&records.workspace, m, &d.body),
+    );
+    findings.check(
+        "EXTRACTION_PROVENANCE",
+        &d.path,
+        crate::source_navigation::check_extracted_ranges(&records.workspace, m),
+    );
+    if kind == "pbi" {
+        findings.check(
+            "ESTIMATE",
+            &d.path,
+            crate::planning::estimates::validate(m, &d.body),
+        );
+    }
+    let pending = findings.check(
+        "PENDING_DECISIONS",
+        &d.path,
+        pending_inventory(records, d, policy.recorded_holds),
+    ) == Some(true);
+    if pending {
+        findings.warn("PENDING_DECISIONS",&d.path,"Dependent claims remain provisional until the referenced decisions are resolved and adopted.");
+    }
     if kind == crate::reviews::KIND
         && findings
             .check(
@@ -847,7 +1361,7 @@ fn inspect_record(
     findings.check(
         "DELIVERY_WORKFLOW",
         &d.path,
-        crate::delivery::check(records, d),
+        crate::delivery::check_for(records, d, usage),
     );
     if let Some(language) = language
         && [
@@ -939,52 +1453,69 @@ fn inspect_record(
                 .as_str()
                 .is_none_or(|owner| owner.trim().is_empty())
             {
-                if provisional_ownership_draft(d)
-                    && (m["owner"].is_null() || m["owner"].is_string())
-                {
+                if provisional_draft(d) && (m["owner"].is_null() || m["owner"].is_string()) {
                     findings.warn("DRAFT_OWNER_UNKNOWN", &d.path, "Draft owner is unspecified. Record the actual owner before review, sprint assignment or readiness.");
                 } else {
                     findings.error("OWNERSHIP", &d.path, "Specify the actual owner");
                 }
             }
-            if !truth(&m["contexts"]) {
+        } else if !truth(&m["owner"]) {
+            findings.error("OWNERSHIP", &d.path, "Specify owner and contexts");
+        }
+        if let Some(gap) = context_gap(records, d) {
+            if policy.allow_partial && provisional_draft(d) && records::positive_version(m).is_ok()
+            {
+                findings.warn(gap.code, &d.path, gap.repair);
+            } else {
                 findings.error(
-                    "CONTEXT",
+                    gap.code,
                     &d.path,
                     "Specify the applicable domain contexts using actual project glossary records",
                 );
             }
-        } else if !truth(&m["owner"]) || !truth(&m["contexts"]) {
-            findings.error("OWNERSHIP", &d.path, "Specify owner and contexts");
         }
         let evidence = findings
             .check(
                 "EVIDENCE_REQUIRED",
                 &d.path,
-                records::evidence_links(kind, m),
+                traceability::evidence_links(records, d),
             )
             .unwrap_or_default();
-        let expected: &[&str] = match kind {
-            "prd" => &["brd"],
-            "requirement" => &["prd"],
-            "pbi" if m["work_type"] == "feature" || m["work_type"] == "migration" => &["prd"],
-            _ => &[],
-        };
-        let parents = json!(m["parents"].as_array().cloned().unwrap_or_default());
-        if !expected.is_empty() && parents.as_array().unwrap().is_empty() {
+        let expected = traceability::Relation::Parents.expected(d);
+        let declared = m["parents"].as_array().cloned().unwrap_or_default();
+        // Invalid REQ parents have their own diagnostic. Compare explicit
+        // PBI parents only when the upstream has a resolvable product scope.
+        let infer = kind == "pbi"
+            && !expected.is_empty()
+            && (usage != ProofUse::Recorded
+                || declared.is_empty()
+                || traceability::Relation::Satisfies
+                    .targets(records, d)
+                    .is_ok_and(|reqs| {
+                        reqs.iter().all(|req| {
+                            traceability::Relation::Parents
+                                .targets(records, req)
+                                .is_ok()
+                        })
+                    }));
+        let parents = findings
+            .check(
+                "PARENT_TYPE",
+                &d.path,
+                if infer {
+                    traceability::product_parents(records, d)
+                } else {
+                    records.targets(Some(&json!(declared)), expected)
+                },
+            )
+            .unwrap_or_default();
+        if !expected.is_empty() && declared.is_empty() && parents.is_empty() {
             findings.error(
                 "TRACEABILITY",
                 &d.path,
                 format!("Missing upstream {}", expected[0]),
             );
         }
-        let parents = findings
-            .check(
-                "PARENT_TYPE",
-                &d.path,
-                records.targets(Some(&parents), expected),
-            )
-            .unwrap_or_default();
         for reference in evidence.iter().filter_map(Value::as_str) {
             if let Ok(e) = records.resolve(reference) {
                 if e.kind != "evidence" {
@@ -996,9 +1527,21 @@ fn inspect_record(
                 }
             }
         }
-        terminology(d, contexts, findings);
+        terminology(records, d, contexts, findings);
         if kind == "pbi" {
-            pbi(records, d, &parents, contexts, findings);
+            // A duplicate owner already has an identity error. Resolving
+            // its labels would repeat that error once per criterion.
+            if d.id.as_deref().is_some_and(|id| records.by_id(id).is_ok())
+                && (m.get("ac_requirements").is_some()
+                    || m["satisfies"].as_array().is_some_and(|a| a.len() > 1))
+            {
+                for ac in traceability::declared_criteria(&d.body) {
+                    if let Err(e) = traceability::criterion_requirements(records, d, &ac) {
+                        findings.warn("AC_SCOPE", &d.path, e.to_string());
+                    }
+                }
+            }
+            pbi(records, usage, d, &parents, contexts, findings);
         }
         if m["doc_status"] == "draft" || m["delivery_status"] == "proposed" {
             findings.warn(
@@ -1009,20 +1552,23 @@ fn inspect_record(
         }
     }
     if kind == "testcase" {
-        findings.check(
-            "AC_COVERAGE",
-            &d.path,
-            traceability::case_criteria(records, d),
-        );
+        if m.get("covers_ac").is_some() {
+            findings.check(
+                "AC_COVERAGE",
+                &d.path,
+                traceability::scope_for(records, m, usage),
+            );
+        }
         findings.check(
             "TEST_TRACE",
             &d.path,
-            require_targets(
-                records,
-                m.get("requirements"),
-                &["requirement"],
-                "Test case must link to requirements",
-            ),
+            traceability::scope_for(records, m, usage).and_then(|scope| {
+                ensure!(
+                    !scope.criteria.is_empty() || !scope.requirements.is_empty(),
+                    "Test case must link to requirements or exact criteria"
+                );
+                Ok(())
+            }),
         );
     }
     if kind == "test_run" {
@@ -1032,23 +1578,40 @@ fn inspect_record(
         findings.check(
             "TEST_TRACE",
             &d.path,
-            require_targets(
-                records,
-                m.get("cases"),
-                &["testcase"],
-                "Test run must specify cases",
-            ),
+            traceability::Relation::Cases.targets(records, d),
         );
+        let frozen = m.get("execution_scope").is_some();
+        if !frozen
+            && records
+                .targets(m.get("cases"), &["testcase"])
+                .is_ok_and(|cases| {
+                    cases.iter().any(|tc| {
+                        tc.metadata["covers_ac"]
+                            .as_array()
+                            .is_some_and(|v| !v.is_empty())
+                    })
+                })
+        {
+            findings.warn("LEGACY_EXECUTION_SCOPE",&d.path,"Historical requirement evidence only. No frozen case or criterion proof for a new transition.");
+        }
+        if frozen {
+            findings.check(
+                "EXECUTION_SCOPE",
+                &d.path,
+                traceability::execution::validate(m),
+            );
+        }
         if ![
             "executed_at",
             "executed_by",
             "environment",
             "build",
             "evidence",
-            "requirement_versions",
         ]
         .iter()
         .all(|k| truth(&m[k]))
+            || (frozen && !traceability::execution::actual_metadata(m))
+            || (!frozen && !truth(&m["requirement_versions"]))
         {
             findings.error("TEST_RECORD", &d.path, "Missing execution time, actor, environment, build, evidence or requirement versions");
         }
@@ -1064,6 +1627,62 @@ fn inspect_record(
         );
     }
     source(records, d, findings);
+    if matches!(
+        kind,
+        "pbi"
+            | "decision"
+            | "plan"
+            | "delivery_plan"
+            | "prd"
+            | "requirement"
+            | "system_analysis"
+            | "design"
+            | "contract"
+            | "glossary"
+            | "brd"
+    ) {
+        let errors = if usage == ProofUse::Recorded {
+            traceability::inspect_edges(records, d)
+        } else {
+            traceability::lineage_from(records, d)
+                .err()
+                .into_iter()
+                .collect()
+        };
+        for err in errors {
+            if usage == ProofUse::Recorded
+                && let Some(link) = err.downcast_ref::<traceability::LinkError>()
+            {
+                let covered = match link.relation {
+                    traceability::Relation::Origins => "WORK_ORIGIN",
+                    traceability::Relation::Parents => "PARENT_TYPE",
+                    traceability::Relation::Evidence => "EVIDENCE_TYPE",
+                    traceability::Relation::Satisfies => "REQUIREMENT_LINK",
+                    _ => "",
+                };
+                // The inventory already reports an invalid upstream edge or
+                // duplicate identity at its source. Avoid multiplying findings.
+                if link.consumer != d.path
+                    || findings
+                        .0
+                        .iter()
+                        .any(|f| f.file == d.path && f.code == covered)
+                    || records
+                        .resolve_path(&link.reference)
+                        .ok()
+                        .and_then(|path| records.active.iter().find(|t| t.path == path))
+                        .is_some_and(|t| {
+                            findings.0.iter().any(|f| {
+                                f.code == "DUPLICATE_ID" && Some(&f.message) == t.id.as_ref()
+                            })
+                        })
+                {
+                    continue;
+                }
+            }
+            findings.check::<()>("DEPENDENCY", &d.path, Err(err));
+        }
+    }
 }
 fn baseline_checks(records: &Records, paths: &[String], findings: &mut Findings) {
     for d in &records.active {
@@ -1133,9 +1752,16 @@ pub(crate) fn inspect_inventory(
     let paths = profile::inventory(workspace)?;
     let records = scan(workspace, &paths, &mut findings);
     for d in &records.active {
+        if d.kind == "repository"
+            || (d.metadata["repo_path"].is_string()
+                && d.id.as_deref().is_some_and(|id| id.starts_with("REPO-")))
+        {
+            findings.check("REPOSITORY_IDENTITY", &d.path, records::repository_key(d));
+        }
         check_links(&records, d, &mut findings);
     }
     let contexts = glossaries(&records);
+    let recorded = crate::runtime::Session::recorded_holds(&records);
     let focused = language
         .as_ref()
         .is_some_and(|settings| settings["clarification_mode"] == "delivery-focused");
@@ -1143,7 +1769,45 @@ pub(crate) fn inspect_inventory(
         .as_ref()
         .and_then(|m| m["document_language"].as_str());
     for d in &records.active {
-        inspect_record(&records, focused, d, language, &contexts, &mut findings);
+        for rel in traceability::relations(&d.kind, traceability::View::InspectionAndEditPaths) {
+            for raw in d.metadata[rel.field()]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(Value::as_str)
+                .filter(|s| s.contains("#^"))
+            {
+                if traceability::retired::prior(&records, d, rel, raw).is_some()
+                    && (!raw.starts_with("[[") || traceability::reference(&records, raw).is_ok())
+                {
+                    findings.warn(
+                        "SOURCE_BLOCK_STALE",
+                        &d.path,
+                        format!("Recheck retired block {raw}"),
+                    );
+                }
+            }
+        }
+        if d.kind == "release"
+            && d.metadata["workflow_status"] == "ready"
+            && d.metadata["workflow_schema"] == crate::delivery::PROFILE
+            && let Err(err) = crate::delivery::applicability(&records, d)
+        {
+            findings.warn("DELIVERY_REVIEW_REQUIRED", &d.path, format!("{err:#}"));
+        }
+        inspect_record(
+            &records,
+            ProofUse::Recorded,
+            DraftPolicy {
+                recorded_holds: recorded.get(&d.path),
+                delivery_focused: focused,
+                allow_partial: true,
+            },
+            d,
+            language,
+            &contexts,
+            &mut findings,
+        );
     }
     let inventory = crate::freshness::Inventory::scan(&records);
     for issue in inventory.issues.values().flatten() {
@@ -1160,7 +1824,7 @@ pub(crate) fn inspect_inventory(
     Ok((findings.0, records, inventory))
 }
 /// Reuse PBI completion checks for delivery gates without recursively checking releases.
-pub(crate) fn completed_item(records: &Records, item: &Document) -> Result<()> {
+pub(crate) fn completed_item(records: &Records, item: &Document, usage: ProofUse) -> Result<()> {
     ensure!(
         item.kind == "pbi" && item.metadata["delivery_status"] == "done",
         "Expected a completed PBI"
@@ -1169,7 +1833,8 @@ pub(crate) fn completed_item(records: &Records, item: &Document) -> Result<()> {
     check_links(records, item, &mut findings);
     inspect_record(
         records,
-        false,
+        usage,
+        DraftPolicy::STRICT,
         item,
         None,
         &glossaries(records),
@@ -1191,11 +1856,16 @@ pub(crate) fn inspect_candidate(
     mut records: Records,
     candidate: &Document,
 ) -> Result<Vec<Finding>> {
-    inspect_change(&mut records, candidate, true)
+    inspect_change(&mut records, candidate, ChangeIntent::FormalEdit)
 }
 
-pub(crate) fn inspect_draft_links(records: &mut Records, candidate: &Document) -> Result<()> {
-    for finding in inspect_change(records, candidate, false)? {
+pub(crate) fn inspect_draft_links(
+    records: &mut Records,
+    candidate: &Document,
+    output: &str,
+    citations: &[Value],
+) -> Result<()> {
+    for finding in inspect_change(records, candidate, ChangeIntent::Draft)? {
         ensure!(
             finding.level != "ERROR",
             "{}: {}: {}",
@@ -1204,7 +1874,7 @@ pub(crate) fn inspect_draft_links(records: &mut Records, candidate: &Document) -
             finding.message
         );
     }
-    Ok(())
+    traceability::check_draft(records, candidate, output, citations)
 }
 
 fn change_references(
@@ -1213,8 +1883,17 @@ fn change_references(
     checks: &mut Findings,
 ) -> BTreeSet<String> {
     let mut paths = linked_paths(records, document, checks, false);
+    paths.extend(semantic_paths(records, document, checks));
+    paths
+}
+fn semantic_paths(
+    records: &Records,
+    document: &Document,
+    checks: &mut Findings,
+) -> BTreeSet<String> {
+    let mut paths = BTreeSet::new();
     let meta = &document.metadata;
-    if document.kind == "testcase"
+    if traceability::supports_case_mapping(document)
         && let Some(pairs) = checks.check(
             "AC_COVERAGE",
             &document.path,
@@ -1227,39 +1906,31 @@ fn change_references(
                 .filter_map(|(id, _)| records.by_id(&id).ok().map(|p| p.path.clone())),
         );
     }
-    paths.extend(
-        meta["evidence_paths"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter_map(Value::as_str)
-            .map(str::to_owned),
-    );
-    paths.extend(
-        meta["sources"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter_map(|source| source["resource"].as_str())
-            .map(str::to_owned),
-    );
-    for field in crate::inspection::dependency_fields(&document.kind) {
+    paths.extend(traceability::recorded_paths(meta).map(str::to_owned));
+    for relation in
+        traceability::relations(&document.kind, traceability::View::InspectionAndEditPaths)
+    {
+        let field = relation.field();
         if let Some(targets) = checks.check(
             "DEPENDENCY",
             &document.path,
-            records.targets(meta.get(*field).filter(|v| !v.is_null()), &[]),
+            if relation == traceability::Relation::Cases && meta.get("execution_scope").is_some() {
+                relation.targets(records, document)
+            } else {
+                records.targets(meta.get(field).filter(|v| !v.is_null()), &[])
+            },
         ) {
             paths.extend(targets.into_iter().map(|d| d.path));
         } else {
             // An unusable record still owns its path. Retain identifiable edges
             // even when one member makes the typed dependency list fail.
             paths.extend(
-                meta[*field]
+                meta[field]
                     .as_array()
                     .into_iter()
                     .flatten()
                     .filter_map(Value::as_str)
-                    .filter_map(|reference| records.resolve_path(reference).ok()),
+                    .filter_map(|reference| relation.path(records, document, reference).ok()),
             );
         }
     }
@@ -1290,7 +1961,13 @@ pub(crate) fn check_invalid_dependents(records: &Records, scope: &BTreeSet<Strin
 /// Resolve outgoing edges for an independence proof, including evidence's ID-based links.
 pub(crate) fn scope_dependencies(records: &Records, d: &Document) -> Result<BTreeSet<String>> {
     let mut checks = Findings::default();
-    let mut paths = change_references(records, d, &mut checks);
+    let mut paths = if crate::traceability::declares_scope(d) {
+        // Still inspect every destination. Typed consumers declare their actual scope.
+        check_links(records, d, &mut checks);
+        semantic_paths(records, d, &mut checks)
+    } else {
+        change_references(records, d, &mut checks)
+    };
     property_types(d, &mut checks);
     if let Some(f) = checks.0.first() {
         anyhow::bail!("{}: {}: {}", d.path, f.code, f.message);
@@ -1308,32 +1985,34 @@ pub(crate) fn scope_dependencies(records: &Records, d: &Document) -> Result<BTre
             d.path
         );
     }
-    if d.kind == "evidence" {
-        for (field, prefix, kind) in [
-            ("source_id", "", "source"),
-            ("repo_id", "REPO-", "repository"),
-        ] {
-            if let Some(value) = d.metadata.get(field) {
-                let id = value
-                    .as_str()
-                    .context("Evidence dependency must be a string")?;
-                let doc = records.by_id(&format!("{prefix}{id}"))?;
-                ensure!(doc.kind == kind, "Invalid evidence dependency: {field}");
-                paths.insert(doc.path.clone());
-            }
+    for relation in traceability::relations(&d.kind, traceability::View::Provenance) {
+        if d.metadata.get(relation.field()).is_some() {
+            let doc = traceability::provenance(records, d, relation)?;
+            paths.insert(doc.path.clone());
         }
     }
     Ok(paths)
 }
 
+#[derive(Clone, Copy, PartialEq)]
+enum ChangeIntent {
+    FormalEdit,
+    Draft,
+}
 fn inspect_change(
     records: &mut Records,
     candidate: &Document,
-    readiness: bool,
+    intent: ChangeIntent,
 ) -> Result<Vec<Finding>> {
+    let readiness = intent == ChangeIntent::FormalEdit;
     // A formal edit must also retain ownership checks on the records it depends on.
-    let focused = records.workspace.delivery_focused()?
-        && (!readiness || provisional_ownership_draft(candidate));
+    let focused =
+        records.workspace.delivery_focused()? && (!readiness || provisional_draft(candidate));
+    let policy = DraftPolicy {
+        recorded_holds: None,
+        delivery_focused: focused,
+        allow_partial: !readiness || provisional_draft(candidate),
+    };
     records.require_usable(&candidate.path)?;
     let language = crate::locale::language_tag(&records.workspace.language()?)?;
     if let Some(id) = &candidate.id {
@@ -1354,6 +2033,36 @@ fn inspect_change(
         && candidate.kind == "pbi"
         && candidate.metadata["delivery_status"] == "done"
         && old.is_none_or(|prior| prior.metadata["delivery_status"] != "done");
+    // Publishing a new upstream version invalidates a previously sound
+    // inheritance chain. Preserve the consumer and report its old pin on
+    // inspection. Invalid pre-existing proof never receives this exception.
+    let mut inherited = BTreeSet::new();
+    let mut held_consumers = BTreeSet::new();
+    if let Some(previous) = old
+        && previous.kind == candidate.kind
+        && previous.id == candidate.id
+        && previous.hash != candidate.hash
+    {
+        for d in &records.active {
+            let inherited_basis = matches!(candidate.kind.as_str(), "prd" | "brd" | "evidence")
+                && matches!(d.kind.as_str(), "prd" | "requirement")
+                && traceability::evidence_links(records, d).is_ok_and(|links| links.is_empty());
+            let held = !entering_done
+                && d.metadata.get("pending_decisions").is_some()
+                && crate::grounding::design_parent(&d.kind).is_some();
+            if (inherited_basis || held)
+                && traceability::lineage_from(records, d)
+                    .is_ok_and(|edges| edges.iter().any(|edge| edge.target.path == previous.path))
+            {
+                if inherited_basis {
+                    inherited.insert(d.path.clone());
+                }
+                if held && matches!(pending_inventory(records, d, None), Ok(true)) {
+                    held_consumers.insert(d.path.clone());
+                }
+            }
+        }
+    }
     let mut dependencies = old
         .map(|d| change_references(records, d, &mut Findings::default()))
         .unwrap_or_default();
@@ -1385,7 +2094,8 @@ fn inspect_change(
         if readiness || impacted.contains(&d.path) {
             inspect_record(
                 records,
-                focused,
+                ProofUse::Recorded,
+                policy,
                 d,
                 Some(&language),
                 &before_contexts,
@@ -1422,7 +2132,8 @@ fn inspect_change(
     if readiness {
         inspect_record(
             records,
-            focused,
+            ProofUse::Current,
+            policy,
             candidate,
             Some(&language),
             &contexts,
@@ -1437,7 +2148,15 @@ fn inspect_change(
         let related = inbound || impacted.contains(&d.path);
         let structural = checks.0.len();
         if readiness || related {
-            inspect_record(records, focused, d, Some(&language), &contexts, &mut checks);
+            inspect_record(
+                records,
+                ProofUse::Recorded,
+                policy,
+                d,
+                Some(&language),
+                &contexts,
+                &mut checks,
+            );
         }
         if related && let Some(id) = &d.id {
             records.by_id(id)?;
@@ -1454,6 +2173,29 @@ fn inspect_change(
                 *n = n.saturating_sub(1);
                 present
             });
+            // Only a previously verified downstream ledger may become
+            // stale here. Its own audit and next save still check live pins.
+            if f.code == "EVIDENCE_REQUIRED" && inherited.contains(&d.path)
+                || f.code == "PENDING_DECISIONS" && held_consumers.contains(&d.path)
+            {
+                continue;
+            }
+            // An upstream AC edit publishes first. Keep the consumer's old
+            // links and pins visible for re-evaluation, even on a remap.
+            if !entering_done
+                && candidate.kind == "pbi"
+                && d.kind == "testcase"
+                && matches!(f.code, "AC_COVERAGE" | "TEST_TRACE")
+                && d.metadata["covers_ac"].as_array().is_some_and(|links| {
+                    links.iter().any(|v| {
+                        v.as_str()
+                            .and_then(|s| s.split_once('#'))
+                            .is_some_and(|(id, _)| Some(id) == candidate.id.as_deref())
+                    })
+                })
+            {
+                continue;
+            }
             // Chat may cite a work-in-progress record with outstanding readiness inputs.
             // Existing structural and provenance failures still block a dependent write.
             let required = readiness
@@ -1486,7 +2228,8 @@ pub(crate) fn candidate_findings(
     let contexts = glossaries(records);
     inspect_record(
         records,
-        false,
+        ProofUse::Current,
+        DraftPolicy::STRICT,
         candidate,
         Some(language),
         &contexts,

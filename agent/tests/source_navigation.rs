@@ -25,9 +25,23 @@ async fn canonical_pbi_template_satisfies_the_actual_draft_write_contract() {
         .replace("PBI-NEW", "PBI-001");
     let source = "01_Sources/Assets/interview.txt";
     let args = json!({"path":"05_Backlog/PBI-001.md","content":content,"expected_hash":null,"citations":[{"path":source,"sha256":hash(w.read(source).unwrap().as_bytes())}]});
+    assert!(tools::execute(&w, "write_draft", &args).await.is_err());
+    let requirement = "04_Requirements/REQ-1.md";
+    let body = note(
+        json!({"type":"requirement","title":"Access","id":"REQ-1","version":1,"language":"en"}),
+        "# Access",
+    )
+    .unwrap();
+    pm_agent::workspace::atomic_write(&w.path(requirement).unwrap(), body.as_bytes()).unwrap();
+    let mut args = args;
+    args["content"] = json!(content.replace("satisfies: []", "satisfies: [\"REQ-1\"]"));
+    args["citations"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"path":requirement,"sha256":hash(body.as_bytes())}));
     let result = tools::execute(&w, "write_draft", &args)
         .await
-        .expect("The canonical PBI blueprint must be a writable draft");
+        .expect("The completed canonical PBI blueprint must be a writable draft");
     assert_eq!(result["status"], "draft_saved");
 }
 

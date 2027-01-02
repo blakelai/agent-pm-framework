@@ -40,3 +40,7 @@ Link forecasts and actual costs when supplied, with currency, units and time bas
 ## Follow-up and learning
 
 Link actual follow-up actions or backlog work. Preserve prior measurement records using previous_records.
+
+## Released scope
+
+Link the actual releases measured. Record the data source, observation window, definition, baseline, target and observed value with the responsible actor.

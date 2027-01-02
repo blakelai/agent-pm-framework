@@ -171,3 +171,63 @@ Tests cover Unicode cursor deletion, immediate typing after mouse operations, cl
 Missing required governance and missing MCP executables independently reproduced the same generic `No such file or directory (os error 2)` message. File metadata reads and process launch now attach their paths or server/command identity; the runtime and Chat boundaries retain the complete cause chain instead of keeping only its outer message. Configuration parse diagnostics expose category and location without echoing raw source values. Expanded errors preserve literal punctuation and line breaks, and saved execution errors appear on session replay.
 
 `doctor --stage STAGE` now checks the same required guidance, selected Skill dependencies/references and Playbook before any service connection, reporting independent gaps without creating runtime state. It does not repair projects or certify live provider/MCP availability. [Troubleshooting](Troubleshooting.md) describes interpretation and next steps. These reproductions identify possible causes; they do not establish the exact missing file in an unavailable remote project.
+
+## Traceability migration, stage 1
+
+Call `traceability::lineage(&records, id)` on a single loaded snapshot for a read-only structural trace. Each step retains its consumer, typed relation, resolved record, locator and pin state. Steps marked `derived` belong to upstream records. For example, a PBI's full `satisfies` list cannot establish which requirement an individual AC verifies. Authors do not need to supply a separate ancestry graph.
+
+The resolver checks unique IDs, paths, AC declarations, block anchors and cycles. Evidence records identify original material or captured repository ranges. A verified digest establishes byte identity only. Material review status comes from the existing review records. Grounding retains responsibility for individual claim spans, review receipts and decision adoption. Test runs expose their recorded requirement fingerprints and stop at case links. Decision evidence also ends traversal. Only the existing execution and baseline checks can award pass or approval credit.
+
+Inspection keeps navigation and recorded reads visible as impact candidates. Validation still checks unsafe links and retains identifiable references from invalid siblings. Freshness follows the saved source inventory, so a changed upstream record can publish while affected consumers await review. No trace operation updates pins, versions, receipts or journals.
+
+The strict trace is available for policy migration. Current writes, coverage and completion keep the existing TC requirement overlap, PBI-side `ac_coverage` and legacy manual case rules. AC-specific requirement attribution, new execution snapshots and changes to author or reviewer instructions remain separate work. Other document types retain their current policies.
+
+### Which links each consumer follows
+
+The ordered relation list in `traceability/resolver.rs` supplies separate views for existing consumers. Their outputs answer different questions.
+
+| Consumer | Stage 1 behavior |
+| --- | --- |
+| Strict lineage | Include typed paths, bare AC and EVD references, provenance and terminal execution or decision evidence. A TC declaring an AC needs overlapping requirements even when the requirements field is absent. |
+| Coverage and edit scope | Coverage uses explicit TC requirements and PBI satisfaction. Both consumers check the AC mapping. Legacy PBI-side selections remain execution obligations. |
+| Freshness | Follow saved source pins. A bare TC without a source inventory is legacy unpinned. A source inventory missing the linked PBI requires review. |
+| Inspection candidates | Include path relations, recorded source paths, contexts, provenance and Wiki references. A bare AC or EVD link alone contributes no candidate. Later matches determine the displayed basis. |
+| Native `pm impact` | The historical affected list follows Wiki references and glossary contexts only. The separate source review uses saved pins. An empty affected list cannot prove independence. |
+
+Keep these discovery exclusions until the AC policy in stage 2 and broader evidence policy in stage 3 are reviewed. Compare the same fixtures across consumers before expanding either report.
+
+## Traceability migration, stage 2
+
+This replaces the stage 1 TC behavior above. Use `traceability::case_scope` for both a proposed case and a stored case. Resolve each `covers_ac` to a unique declaration, then select its owner's `ac_requirements` entry. A single satisfied requirement is sufficient when the mapping is omitted. Multiple satisfied requirements need an explicit mapping for each selected AC. An issue-only bug can point to its issue without creating requirement coverage. Missing scope and conflicting explicit requirements need review. Legacy manual cases without an AC retain their explicit requirements. An upstream publication leaves downstream pins and versions intact.
+
+For provisional work, a supported AC can justify instructions for observing the established behavior. For example, a tester can record the case IDs before printing and compare them afterwards. Saying that a particular production portal exists or that an operator may allocate a new number introduces a separate claim. The reviewer needs independent original evidence for that claim. The runtime only offers exact AC declaration lines after replaying the saved owner and requirement reviews against their current bytes. It checks the dependency chain and pending decisions independently. The reviewer decides whether a proposed observation proves the expectation. Equal counts can conceal an addition and a deletion. A wording revision returns to the author without a save or a new decision.
+
+`pm execution-scope` captures case, owner, criterion, mapped requirement or issue, build and evidence identities. Keep the returned fields with the observed outcome, actor, environment and time. Structural validation reads the saved envelope. Current pass matching compares that envelope with the current design and proof. A later remap cannot move a run to another requirement. Legacy results remain readable without acquiring frozen proof. Upgrading managed guidance does not rewrite cases, runs or confirmed journals.
+
+### Interpreting earlier evidence
+
+A provisional case uses a closed set of observations in `grounding/test_design/intent.rs`. Each instruction binds to one reviewed physical declaration. Require a substantive instruction for every selected AC. New assertions need an applicable resolved Question pinned to this case, an exact decision body and a verified application on that unit. Original mentions and reviewer classifications alone cannot authorize them. The historical stage-two policy digest selects its saved interpretation only for replay. Pending dispatch always checks the current digest.
+
+`execution::Identity` compares frozen case membership and scoped fingerprints independently of the outer run fields. Rank first, then validate the winner. An undated matching frozen run prevents verification until its chronology is known. A malformed potentially matching identity competes in time order and cannot grant credit. A new Done transition ranks all applicable runs and requires the winning pass in `acceptance_evidence`. Recorded Done inspection checks the originally attached evidence. Requirement order and an omitted null issue hash do not change identity. Only a manual case without AC links can use legacy REQ evidence for a new outcome, regardless of version. A shared case resolves every mapped REQ in the approved baseline before the item-specific check. Completed TC receipts from the released v0.2.8/v0.2.9 policy family and stage 1 require their original policy digest and an empty reviewed-line inventory. The stage 2 preview policy authenticates its saved line bindings. Replay checks the original response, outcome and assessment. Native save history also requires the original session dispatch. None of these earlier policies authorize pending saves. Recorded validation substitutes approved baseline REQ fingerprints and keeps old explicit case evidence separate from precise current mapping. A historical warning never adds current proof.
+
+### Current execution proof
+
+A frozen Test-Run stores exact TC IDs. Resolve these IDs through the unique managed testcase index even if a different file has the matching filename. Legacy case references retain Vault path semantics. A complete list of other resolved cases establishes separate membership. Missing, duplicate, malformed or unresolved entries leave membership uncertain when requirement fingerprints overlap.
+
+Both loaders keep identifiable Test-Runs with unusable IDs in the execution inventory. Recognize a declared Test-Run, a frozen execution envelope or case snapshot, and legacy scope with execution markers independently. Losing the type, executor or outer list cannot erase a surviving case snapshot. Without the outer list, a complete set of frozen case IDs with independently matching versions and hashes can exclude a separate case sharing the same requirement. It cannot earn a pass. Damaged claims can displace a pass but cannot provide positive evidence or serve as link targets. Recorded Done inspection uses its attachments. Current checks include competing events regardless of attachment.
+
+A later event naming the same case still competes when it loses the entire scope. An absent scope cannot supply current AC proof. Treat a different case ID or a different immutable TC revision (both version and hash differ) as separate. A lone conflicting fingerprint or changed derived basis leaves the outcome uncertain. If both case lists are lost, matching requirement tokens still prevent an older pass from winning. A later valid execution can supersede a dated damaged event. At equal times, failures and unusable evidence take precedence.
+
+Require nonblank text for the executor, environment and build, a timestamp with timezone, and an explicit passed, failed or blocked result. Ignore explicitly simulated executions. Reject malformed simulation flags and simulated or hidden proof even if its hash matches. Capture and current validation use the same proof checks. A matching hash establishes which bytes were supplied. It cannot establish that a human actually performed the test.
+
+### Stage 3 regression boundary
+
+Historical UAT and release evaluation still need separate work. In `delivery.rs`, `uat_scope` follows current PBI and case links while only the requirements are frozen. Choosing the latest result before applying the review cutoff can hide a prior pass. The baseline inventory in `baselines.rs` excludes PBI and TC snapshots.
+
+Test an accepted UAT followed by a changed AC mapping and a later matching failure. Historical acceptance must remain tied to its original scope and review time. Current verification must report the failure and release readiness must be evaluated separately. Also test a matching failure **before** the review that supersedes the prior pass. Keep incomplete legacy history readable and report unavailable proof without manufacturing retrospective acceptance.
+
+## Traceability migration, stage 3
+
+The [relation table](../00_Governance/Schema.md#direct-dependencies-and-claims) supersedes the discovery exclusions above. Inspection keeps navigation for browsing. Impact follows semantic fields and pinned sources, including bare EVD and AC links. Coverage projects only test cases and PBIs to REQs. Validation checks outgoing typed links at draft preparation and again before save. The trace command reports structural diagnostics. The delivery editor captures the inputs of the human decision and never upgrades a historical observation into a current pass.
+
+The delivery fixtures cover passes and failures around review time, remapping, unrelated same-REQ cases, single builds and component manifests. The review fixtures check inheritance through original material review. Inspection fixtures check stable blocks, duplicate aliases, cycles and bare evidence. Replay retains the original policy digest for completed stage-two writes.

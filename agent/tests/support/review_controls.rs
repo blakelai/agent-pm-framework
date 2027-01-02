@@ -25,7 +25,12 @@ async fn public_review_diagnostic() {
                 toml::to_string(&cfg).unwrap().as_bytes(),
             )
             .unwrap();
-            let output = json_chat(&w).arg("Create draft.").output().await.unwrap();
+            let output = json_chat(&w)
+                .arg("Create draft.")
+                .with_legacy_session()
+                .output()
+                .await
+                .unwrap();
             assert!(!String::from_utf8_lossy(&output.stdout).contains("PRIVATE-SENTINEL"));
             assert!(!String::from_utf8_lossy(&output.stderr).contains("PRIVATE-SENTINEL"));
             let events = chat_json_output(output, 2, "failed");
@@ -45,7 +50,7 @@ async fn recovery(protocol: Protocol, case: &str) {
     let mut args = grounding_args(&w, "Integer durations from 1 through 7 are valid.");
     let path = w.path(args["path"].as_str().unwrap()).unwrap();
     let baseline = if matches!(case, "baseline" | "unchanged" | "unrelated") {
-        let original=note(json!({"id":"PRD-GROUND","type":"prd","title":"Grounding fixture","version":1,"doc_status":"draft","language":"en"}),"# Grounding fixture\n\nPrevious text.").unwrap();
+        let original=note(json!({"id":"PRD-GROUND","type":"contract","title":"Grounding fixture","version":1,"doc_status":"draft","language":"en"}),"# Grounding fixture\n\nPrevious text.").unwrap();
         atomic_write(&path, original.as_bytes()).unwrap();
         args["expected_hash"] = json!(hash(original.as_bytes()));
         Some(

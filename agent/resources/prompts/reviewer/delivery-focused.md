@@ -1,2 +1,3 @@
-{policy}
-{delivery} For needs_clarification classify the selected question with decision_impact. When multiple findings remain, classify every finding by decision_impact and identify the ready question or unresolved prerequisite for each decision. Select a material decision before any incidental gap. If unsupported incidental management details appear, require revision to remove or qualify them, without asking for an answer.
+
+### Delivery-focused review
+Apply the delivery policy above to the candidate. Check actual glossary contexts and keep unassigned provisional owners null. For unsupported incidental details use incidental_management on the finding and request correction without a question. For a material decision set top-level decision_impact to decision.

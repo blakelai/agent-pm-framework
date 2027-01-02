@@ -14,7 +14,18 @@ fn fixture() -> (Packet, Value) {
     .unwrap();
     let content = "The process uses email. No evidence about automated validation is supplied.";
     let packet = Packet {
+        contract: Default::default(),
+        retained: vec![],
+        authoring_sha256: None,
+        authoring_version: None,
+        plan_holds: vec![],
+        task_request: None,
+        impact_only: Default::default(),
+        inherited: Vec::new(),
+        reviewed_ac_lines: Default::default(),
         archive_pins: Default::default(),
+        planning_revision: None,
+        extraction_ranges: Default::default(),
         partial_line: None,
         resolved_answers: Default::default(),
         delivery_focused: false,
@@ -105,15 +116,45 @@ fn pinned_ranges_preserve_original_bytes_and_legacy_readability() {
     ] {
         assert_eq!(run(valid).unwrap().assessments[1].evidence.len(), 1);
     }
+    // Wire order and partial overlaps change representation only. The open
+    // finding and its requested human decision must survive without a repair.
+    for (spans, lo, expected) in [
+        (
+            json!([span(1, 3), span(3, 4), span(1, 4)]),
+            1,
+            "首行\r\n\r\n“中文”\n尾行",
+        ),
+        (
+            json!([span(1, 3), span(3, 4)]),
+            1,
+            "首行\r\n\r\n“中文”\n尾行",
+        ),
+        (json!([span(4, 3)]), 3, "“中文”\n尾行"),
+    ] {
+        let actual = run(spans).unwrap();
+        assert!(matches!(
+            actual.decision,
+            grounding::Decision::NeedsClarification
+        ));
+        assert_eq!(actual.findings.len(), 1);
+        let spans = &actual.assessments[1].evidence;
+        assert_eq!(spans.len(), 1);
+        assert_eq!(
+            (spans[0].start_line, spans[0].end_line),
+            (Some(lo), Some(4))
+        );
+        assert_eq!(spans[0].quote, expected);
+        assert_eq!(spans[0].sha256.as_ref(), Some(&packet.sources[0].sha256));
+    }
     for bad in [
         json!([span(1, 3), span(2, 2)]),
-        json!([span(1, 3), span(3, 4), span(1, 4)]),
+        json!([span(1, 3), span(3, 5), span(1, 4)]),
         json!(vec![span(1, 1); 17]),
-        json!([span(1, 3), span(3, 4)]),
+        json!([span(1, 3), span(5, 3)]),
         json!([span(2, 2)]),
         json!([span(4, 5)]),
         json!([span(0, 1)]),
-        json!([span(4, 3)]),
+        json!([span(4, 0)]),
         json!([{"source_id":1,"quote":"首行"}]),
     ] {
         assert!(run(bad).is_err());
@@ -353,4 +394,77 @@ fn source_ids_are_packet_local_and_never_replace_quote_validation() {
     review["assessments"][1]["evidence"][0] =
         json!({"path":"interview.txt","quote":"The process uses email."});
     assert!(parse(&packet, review).is_err());
+}
+
+#[test]
+fn reviewer_example_and_decision_impact_match_the_packet_contract() {
+    let (mut packet, mut review) = fixture();
+    let source = "Interview\nThe process uses email.";
+    packet.sources[0].content = source.into();
+    packet.sources[0].sha256 = hash(source.as_bytes());
+    let policy = packet.policy();
+    let start = policy.find("{\"source_id\"").unwrap();
+    let example: Value = serde_json::Deserializer::from_str(&policy[start..])
+        .into_iter()
+        .next()
+        .unwrap()
+        .unwrap();
+    assert_eq!(example, json!({"source_id":1,"start_line":2,"end_line":2}));
+    assert!(policy.contains("1 ≤ start_line ≤ end_line ≤ source line_count"));
+    review["assessments"][1]["evidence"] = json!([example]);
+    review["assessments"][2]["evidence"] = json!([]);
+    review["findings"][0] = json!({"unit_id":3,"decision_impact":"wording","reason":"Remove the unverified absence claim. Email remains independently supported."});
+    review["decision"] = json!("revise_draft");
+    review["question"] = json!("");
+    review["body"] = json!("");
+    for focused in [false, true] {
+        packet.delivery_focused = focused;
+        let schema = packet.spec().parameters;
+        assert_eq!(
+            schema["properties"].get("decision_impact").is_some(),
+            focused
+        );
+        let correction = parse(&packet, review.clone()).unwrap();
+        assert!(matches!(
+            correction.decision,
+            grounding::Decision::ReviseDraft
+        ));
+        assert_eq!(
+            correction.assessments[1].evidence[0].quote,
+            "The process uses email."
+        );
+        let mut wrong = review.clone();
+        wrong["decision"] = json!("needs_clarification");
+        wrong["question"] = json!("Which validation exists?");
+        wrong["body"] = json!("Incidental implementation detail.");
+        assert!(parse(&packet, wrong).is_err());
+    }
+}
+
+#[test]
+fn review_ranges_use_the_selected_sources_own_line_count() {
+    let (mut packet, mut review) = fixture();
+    let source = &mut packet.sources[0];
+    source.content = "Interview\n\nThe process uses email.".into();
+    source.sha256 = hash(source.content.as_bytes());
+    let mut longer = source.clone();
+    longer.path = "other.txt".into();
+    longer.content.push_str("\nMore\nMore");
+    longer.sha256 = hash(longer.content.as_bytes());
+    packet.sources.push(longer);
+    review["checked_sources"] = json!([1, 2]);
+    for (start, end) in [(5, 3), (3, 5), (3, 3)] {
+        review["assessments"][1]["evidence"] =
+            json!([{"source_id":1,"start_line":start,"end_line":end}]);
+        pm_agent::tools::validate_arguments(&packet.spec().parameters, &review).unwrap();
+        let result = parse(&packet, review.clone());
+        if start == end {
+            assert_eq!(
+                result.unwrap().assessments[1].evidence[0].quote,
+                "The process uses email."
+            );
+        } else {
+            assert!(result.is_err());
+        }
+    }
 }

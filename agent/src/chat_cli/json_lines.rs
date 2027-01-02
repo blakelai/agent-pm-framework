@@ -68,6 +68,10 @@ enum Line<'a> {
     #[serde(rename = "turn.finished")]
     Finished {
         #[serde(skip_serializing_if = "Option::is_none")]
+        handoff: Option<Value>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        submission: Option<&'a Value>,
+        #[serde(skip_serializing_if = "Option::is_none")]
         terminal: Option<&'a pm_agent::provider::Terminal>,
         #[serde(skip_serializing_if = "Option::is_none")]
         continuation: Option<&'a pm_agent::runtime::Continuation>,
@@ -77,12 +81,16 @@ enum Line<'a> {
         turn_result: Option<pm_agent::runtime::TurnResult>,
         status: Status,
         run: Option<&'a str>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        interaction: Option<&'a pm_agent::runtime::Interaction>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        receipt: Option<&'a Value>,
         pending: Option<Pending<'a>>,
         artifacts: &'a [Artifact],
         diagnostic: Option<&'a str>,
         #[serde(skip_serializing_if = "Vec::is_empty")]
         clarification_receipts: Vec<pm_agent::runtime::ClarificationReceipt>,
-        goal: Option<goals::Report<'a>>,
+        goal: Option<Box<goals::Report<'a>>>,
     },
 }
 
@@ -125,6 +133,8 @@ impl Artifact {
 #[serde(tag = "kind", rename_all = "snake_case")]
 enum Pending<'a> {
     Approval {
+        #[serde(skip_serializing_if = "Option::is_none")]
+        preview: Option<&'a str>,
         call: Option<PendingCall<'a>>,
     },
     DraftReview {
@@ -160,8 +170,12 @@ fn pending(session: &Session) -> Option<Pending<'_>> {
             tool: &call.name,
         })
     };
+    let mut seen = BTreeSet::new();
     match session.status {
-        Status::WaitingApproval => Some(Pending::Approval { call: call() }),
+        Status::WaitingApproval => Some(Pending::Approval {
+            call: call(),
+            preview: session.confirmation_text(),
+        }),
         Status::WaitingDraftReview => {
             session
                 .draft_preview
@@ -182,12 +196,14 @@ fn pending(session: &Session) -> Option<Pending<'_>> {
             questions: session
                 .questions
                 .iter()
-                .filter(|q| q.is_pending())
+                .filter(|q| {
+                    q.is_pending()
+                        && (!session.is_chat() || session.clarification_round.contains(&q.path))
+                })
                 .map(|q| q.path.as_str())
                 .chain(session.blocked_questions.iter().map(String::as_str))
                 .filter(|p| !session.question_excluded(p))
-                .collect::<BTreeSet<_>>()
-                .into_iter()
+                .filter(|p| seen.insert(*p))
                 .collect(),
         }),
         Status::NeedsReconciliation => Some(Pending::Reconciliation {
@@ -247,7 +263,7 @@ impl Stream {
             .map_or(0, |l| l.requests.len());
         self.session_id = Some(session.id.clone());
         self.emit(Line::Started {
-            stage: Some(&session.stage),
+            stage: (!session.is_chat()).then_some(&session.stage),
         })
     }
 
@@ -327,6 +343,15 @@ impl Stream {
             task,
             receipts: clarification_receipts,
         } = session.progress(w)?;
+        let receipt = if session.is_chat() {
+            let store = pm_agent::store::Store::open(&w.path(".pm-agent/runtime.sqlite3")?)?;
+            store.latest_receipt(&session.id)?.map(|r| {
+                let result=r.result.and_then(|v|serde_json::from_str::<Value>(&v).ok());
+                serde_json::json!({"operation_id":r.call_id,"tool":r.name,"status":r.status,"result":result})
+            })
+        } else {
+            None
+        };
         self.emit(Line::Finished {
             terminal: session
                 .request_ledger
@@ -335,14 +360,18 @@ impl Stream {
                 .and_then(|l| l.requests.last()?.terminal.as_ref()),
             task: task.as_ref(),
             turn_result: session.turn_result(),
+            handoff: session.handoff(w),
+            submission: session.submission(),
             continuation: continuation.as_ref(),
             status: session.status,
             run,
+            interaction: session.interaction().as_ref(),
+            receipt: receipt.as_ref(),
             pending,
             artifacts: &artifacts,
             diagnostic: session.error.as_deref(),
             clarification_receipts,
-            goal: session.goal.as_ref().map(|goal| goal.report(w)),
+            goal: session.goal.as_ref().map(|goal| Box::new(goal.report(w))),
         })
     }
 
@@ -353,12 +382,16 @@ impl Stream {
         let artifacts: Vec<_> = std::mem::take(&mut self.artifacts).into_values().collect();
         self.emit(Line::Finished {
             terminal: None,
+            handoff: None,
+            submission: None,
             continuation: None,
             task: None,
             turn_result: None,
             status: Status::Failed,
             run: None,
             pending: None,
+            interaction: None,
+            receipt: None,
             artifacts: &artifacts,
             diagnostic: Some(&diagnostics::format_error(error)),
             clarification_receipts: vec![],
@@ -371,6 +404,13 @@ fn tool_artifacts(w: &Workspace, call: &Call, result: &Value) -> Vec<Artifact> {
     let mut artifacts = vec![];
     let mut add = |kind, path, hash| artifacts.extend(Artifact::available(w, kind, path, hash));
     match call.name.as_str() {
+        "write_draft" if result["status"] == "saved" => {
+            add(
+                ArtifactKind::Draft,
+                result["document"]["path"].as_str(),
+                result["document"]["sha256"].as_str(),
+            );
+        }
         "write_draft" if result["status"] == "draft_saved" => {
             let args = serde_json::from_str::<Value>(&call.arguments).unwrap_or_default();
             add(

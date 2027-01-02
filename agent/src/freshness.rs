@@ -21,6 +21,7 @@ pub(crate) struct Issue {
 impl Issue {
     pub fn code(&self) -> &'static str {
         match self.status {
+            "claim_proof" => "CLAIM_PROOF",
             "stale" => "SOURCE_PIN_STALE",
             "missing" => "SOURCE_PIN_MISSING",
             "unpinned" => "SOURCE_PIN_ABSENT",
@@ -29,6 +30,12 @@ impl Issue {
         }
     }
     pub fn message(&self) -> String {
+        if self.status == "claim_proof" {
+            return format!(
+                "{}: {}. Re-read the evidence and submit for review.",
+                self.downstream, self.source
+            );
+        }
         format!(
             "{} → {}: {} (recorded {}, current {}). {}. Review the affected draft; pins were not updated.",
             self.downstream,
@@ -67,7 +74,7 @@ fn reviewed_pbi(r: &Records, tc: &Document, pbi: &Document, pin: &str) -> Option
     (old.kind == "pbi" && old.id.is_some() && old.id == pbi.id).then_some(old)
 }
 
-fn basis(doc: &Document) -> Value {
+pub(crate) fn basis(doc: &Document) -> Value {
     let mut m = doc.metadata.clone();
     if let Some(obj) = m.as_object_mut() {
         for field in [
@@ -121,7 +128,7 @@ fn impact(r: &Records, d: &Document, current: &Document, pin: &str) -> &'static 
     "review_required"
 }
 
-fn direct(r: &Records, d: &Document) -> Vec<Issue> {
+fn direct(r: &Records, d: &Document, inputs: &mut Vec<String>) -> Vec<Issue> {
     let Some(raw) = d.metadata.get("sources") else {
         return vec![];
     };
@@ -133,11 +140,16 @@ fn direct(r: &Records, d: &Document) -> Vec<Issue> {
     let mut out = vec![];
     for row in rows {
         let path = row["resource"].as_str().unwrap_or("");
-        let pin = row["sha256"].as_str().filter(|h| {
-            h.len() == 64
-                && h.bytes()
-                    .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
-        });
+        let current = r.active.iter().find(|a| a.path == path);
+        // Scope of a verified adoption is historical. Keep it in trace,
+        // outside both freshness diagnostics and prerequisite ordering.
+        if current.is_some_and(|t| crate::traceability::adoption::adopted(r, d, t)) {
+            continue;
+        }
+        if raw.is_array() && row["resource"].is_string() {
+            inputs.push(path.to_owned());
+        }
+        let pin = crate::traceability::digest(row);
         let mut issue = Issue {
             downstream: d.path.clone(),
             source: path.to_owned(),
@@ -150,7 +162,6 @@ fn direct(r: &Records, d: &Document) -> Vec<Issue> {
             && crate::vault_paths::readable_knowledge(path)
             && let Ok(file) = r.workspace.path(path)
         {
-            let current = r.active.iter().find(|a| a.path == path);
             let digest = current
                 .map(|a| a.hash.clone())
                 .or_else(|| crate::sources::citation_digest(&r.workspace, path).ok());
@@ -169,9 +180,39 @@ fn direct(r: &Records, d: &Document) -> Vec<Issue> {
         }
         out.push(issue);
     }
-    if d.kind == "testcase"
+    if crate::traceability::supports_case_mapping(d)
+        && d.metadata.get("covers_ac").is_some()
+        && crate::traceability::case_criteria(r, d).is_err()
+    {
+        out.push(Issue {
+            downstream: d.path.clone(),
+            source: "covers_ac".into(),
+            recorded: None,
+            current: None,
+            status: "malformed",
+            impact: "review_required",
+        });
+    }
+    if crate::traceability::supports_case_mapping(d)
         && let Ok(links) = crate::traceability::case_criteria(r, d)
     {
+        if d.metadata["version"].as_u64().is_some() {
+            for (id, ac) in &links {
+                let Ok(owner) = r.by_id(id) else { continue };
+                if crate::records::positive_version(&owner.metadata).is_err()
+                    || crate::traceability::verify_basis(r, owner, ac).is_err()
+                {
+                    out.push(Issue {
+                        downstream: d.path.clone(),
+                        source: format!("{id}#{ac}"),
+                        recorded: None,
+                        current: Some(owner.hash.clone()),
+                        status: "unpinned",
+                        impact: "review_required",
+                    });
+                }
+            }
+        }
         for id in links.into_iter().map(|(id, _)| id).collect::<BTreeSet<_>>() {
             if let Ok(item) = r.by_id(&id)
                 && !rows.iter().any(|v| v["resource"] == item.path)
@@ -194,21 +235,55 @@ fn direct(r: &Records, d: &Document) -> Vec<Issue> {
 pub(crate) struct Inventory {
     pub issues: BTreeMap<String, Vec<Issue>>,
     edges: BTreeMap<String, Vec<String>>,
+    excluded: BTreeMap<String, BTreeMap<String, BTreeSet<String>>>,
 }
 impl Inventory {
     pub fn scan(r: &Records) -> Self {
+        Self::inspect(r, None)
+    }
+
+    // A submission is asking for a new review. Its predecessor's proof
+    // describes different bytes and cannot attest or veto the proposed unit.
+    // Keep all candidate pin diagnostics and all upstream receipt checks.
+    pub fn for_submission(r: &Records, candidate: &Document) -> Self {
+        Self::inspect(r, Some(&candidate.path))
+    }
+
+    fn inspect(r: &Records, replacing: Option<&str>) -> Self {
         let mut index = Self::default();
         for d in &r.active {
-            if let Some(rows) = d.metadata.get("sources") {
-                index.issues.insert(d.path.clone(), direct(r, d));
-                index.edges.insert(
-                    d.path.clone(),
-                    rows.as_array()
-                        .into_iter()
-                        .flatten()
-                        .filter_map(|v| v["resource"].as_str().map(str::to_owned))
-                        .collect(),
-                );
+            if replacing != Some(d.path.as_str()) {
+                let proof = crate::claims::report(&r.workspace, &d.path, &d.hash, 1, 0);
+                if matches!(
+                    proof["state"].as_str(),
+                    Some("review_required" | "unavailable")
+                ) {
+                    index.issues.entry(d.path.clone()).or_default().push(Issue {
+                        downstream: d.path.clone(),
+                        source: proof["reason"]
+                            .as_str()
+                            .unwrap_or("Claim proof unavailable")
+                            .into(),
+                        recorded: None,
+                        current: None,
+                        status: "claim_proof",
+                        impact: "review_required",
+                    });
+                }
+            }
+            if d.metadata.get("sources").is_some() {
+                let mut inputs = Vec::new();
+                index
+                    .issues
+                    .entry(d.path.clone())
+                    .or_default()
+                    .extend(direct(r, d, &mut inputs));
+                index.edges.insert(d.path.clone(), inputs);
+                if let Ok(edges) = crate::traceability::excluded_edges(r, d)
+                    && !edges.is_empty()
+                {
+                    index.excluded.insert(d.path.clone(), edges);
+                }
             }
         }
         index
@@ -220,8 +295,27 @@ impl Inventory {
         let mut out = vec![];
         while let Some(path) = todo.pop() {
             if seen.insert(path) {
-                out.extend(self.issues.get(path).into_iter().flatten());
-                todo.extend(self.edges.get(path).into_iter().flatten());
+                let relevant = |source: &str| {
+                    !self
+                        .excluded
+                        .get(&d.path)
+                        .and_then(|e| e.get(path))
+                        .is_some_and(|blocked| blocked.contains(source))
+                };
+                out.extend(
+                    self.issues
+                        .get(path)
+                        .into_iter()
+                        .flatten()
+                        .filter(|i| relevant(&i.source)),
+                );
+                todo.extend(
+                    self.edges
+                        .get(path)
+                        .into_iter()
+                        .flatten()
+                        .filter(|p| relevant(p)),
+                );
             }
         }
         out
@@ -359,6 +453,16 @@ impl Inventory {
                 .flatten()
                 .copied()
                 .filter(|s| affected.contains(s))
+                .filter(|s| {
+                    !self
+                        .excluded
+                        .get(p)
+                        .is_some_and(|edges| edges.contains_key(*s))
+                        || self
+                            .upstream(d)
+                            .iter()
+                            .any(|issue| issue.downstream != d.path)
+                })
                 .collect::<Vec<_>>();
             let issues = self.issues.get(p).map(Vec::as_slice).unwrap_or_default();
             let state = if d.id.as_ref().is_some_and(|id| ids[id] > 1) {
@@ -370,7 +474,8 @@ impl Inventory {
             } else if !issues.is_empty()
                 && (d.metadata["doc_status"] != "draft"
                     || !d.metadata["baseline_id"].is_null()
-                    || d.kind == "question")
+                    || d.kind == "question"
+                    || crate::draft_lifecycle::check_decision(&d.metadata).is_err())
             {
                 "controlled_review"
             } else if !issues.is_empty() {

@@ -143,19 +143,10 @@ impl decision_draft::Selection {
                 next: include_str!("../../resources/prompts/task/upstream.md").into(),
             };
         }
-        if let Ok(records) = Records::load(w) {
-            let mut gaps = vec![];
-            for (kind, label) in [
-                ("glossary", "no active glossary"),
-                ("evidence", "no active EVD"),
-            ] {
-                if !records.active.iter().any(|d| d.kind == kind) {
-                    gaps.push(label.into());
-                }
-            }
-            if !gaps.is_empty() {
-                return Readiness::prepare(gaps);
-            }
+        if let Ok(records) = Records::load(w)
+            && !records.active.iter().any(|d| d.kind == "glossary")
+        {
+            return Readiness::prepare(vec!["no active glossary".into()]);
         }
         Readiness::Unknown {
             next: include_str!("../../resources/prompts/task/discovery.md").into(),
@@ -169,7 +160,15 @@ impl decision_draft::Selection {
 
     fn dependencies(&self, w: &Workspace, args: &Value) -> Result<Readiness> {
         let records = Records::for_edit(w)?;
-        let candidate = records::parse_document(&self.target, tools::string(args, "content")?)?;
+        let (meta, body) = crate::workspace::parse_note(tools::string(args, "content")?)?;
+        let candidate = records::parse_document(
+            &self.target,
+            &crate::workspace::sourced_note(
+                meta,
+                &body,
+                args["citations"].as_array().context("Missing citations")?,
+            )?,
+        )?;
         let m = &candidate.metadata;
         let pins = args["citations"].as_array().context("Missing citations")?;
         let mut gaps = vec![];
@@ -196,7 +195,12 @@ impl decision_draft::Selection {
             .as_array()
             .map(Vec::as_slice)
             .unwrap_or_default();
-        if names.is_empty() && matches!(self.kind.as_str(), "brd" | "prd" | "requirement" | "pbi") {
+        let metadata_gaps = validation::draft_gaps(&records, &candidate);
+        // Preserve the selected-task gap vocabulary in saved continuations.
+        if metadata_gaps
+            .iter()
+            .any(|g| g.field == crate::validation::DraftField::Contexts)
+        {
             gaps.push("contexts".into());
         }
         for name in names {
@@ -204,33 +208,19 @@ impl decision_draft::Selection {
                 .as_str()
                 .filter(|n| !n.trim().is_empty())
                 .context("Invalid glossary context")?;
-            let matching = |d: &&crate::workspace::Document| {
-                d.kind == "glossary" && d.metadata["context"] == name
-            };
-            let mut found = records.active.iter().filter(matching);
-            let first = found.next();
-            ensure!(
-                found.next().is_none()
-                    && !records.invalid.iter().map(|(d, _)| d).any(|d| matching(&d)),
-                "Ambiguous or invalid glossary {name}"
-            );
-            let Some(doc) = first else {
+            let Some(doc) = validation::glossary_for(&records, name)? else {
                 gaps.push(format!("context {name}"));
                 continue;
             };
-            records.require_usable(&doc.path)?;
-            let mut supplied = pins.iter().filter(|p| p["path"] == doc.path).peekable();
-            ensure!(
-                !supplied.clone().any(|p| p["sha256"] != doc.hash),
-                "Glossary changed: {}",
-                doc.path
-            );
-            if supplied.peek().is_none() {
+            if !validation::glossary_pinned(doc, pins)? {
                 gaps.push(format!("glossary citation {}", doc.path));
             }
         }
-        if records::evidence_links(&self.kind, m).is_err() {
-            gaps.push("evidence (EVD)".into());
+        if metadata_gaps
+            .iter()
+            .any(|g| g.field == crate::validation::DraftField::Evidence)
+        {
+            gaps.push("original evidence or reviewed parent".into());
         } else if matches!(self.kind.as_str(), "brd" | "prd" | "requirement" | "pbi")
             && !m["evidence"].is_null()
         {
@@ -348,5 +338,84 @@ impl Session {
         self.operation.as_mut().unwrap().pause = Some(outcome);
         self.status = Status::Completed;
         let _ = events.send(Event::Notice(self.last_output.clone()));
+    }
+}
+
+impl Runtime {
+    // Classify the entire batch before dispatch. The selected tool set contains
+    // only discovery reads and write_draft. Sibling questions never gain a grant.
+    pub(super) fn parallel_questions(
+        &self,
+        s: &Session,
+        selected_tools: &[ToolSpec],
+    ) -> Result<Option<Readiness>> {
+        let mut draft = None;
+        let mut asks = Vec::new();
+        for call in &s.pending {
+            ensure!(call.arguments.len() <= 64 * 1024, "Oversized parallel call");
+            let args: Value = serde_json::from_str(&call.arguments)?;
+            if call.name == "ask_clarification" {
+                tools::validate_arguments(&tools::clarification_spec().parameters, &args)?;
+                asks.push(args);
+                continue;
+            }
+            ensure!(
+                draft.is_none(),
+                "Submit a single draft write as the final call"
+            );
+            let spec = selected_tools
+                .iter()
+                .find(|spec| spec.name == call.name)
+                .with_context(|| format!("Unknown tool requested: {}", call.name))?;
+            tools::validate_arguments(&spec.parameters, &args)?;
+            if call.name == "write_draft" {
+                draft = Some(args);
+            }
+        }
+        let mut draft = draft.context("Missing parallel draft")?;
+        let w = &self.workspace;
+        s.resolve_pins(w, &mut draft)?;
+        let selection = s.selection().context("Missing selected revision")?;
+        selection.check_write(w, s, &draft)?;
+        let mut records = Records::for_edit(w)?;
+        let scope = clarification::candidate_scope(
+            &records,
+            &selection.target,
+            Some(tools::string(&draft, "content")?),
+            draft["citations"].as_array().context("Missing citations")?,
+        )?;
+        let mut questions = Vec::new();
+        for args in asks {
+            let plan = self.prepare_questions(s, &args, QuestionPurpose::CheckScope)?;
+            ensure!(
+                plan.questions.len() + plan.already_open.len()
+                    == 1 + args["related"].as_array().map_or(0, Vec::len),
+                "Ambiguous parallel question scope"
+            );
+            for item in plan.questions {
+                let q = records::parse_document(&item.path, &item.document)?;
+                records.overlay(&q);
+                questions.push(q);
+            }
+            for path in plan.already_open {
+                questions.push(records::read(w, &path)?);
+            }
+        }
+        for q in questions {
+            // Even optional management context must have a demonstrably
+            // disjoint declared scope before dropping a sibling call.
+            let impact = if q.metadata["decision_impact"] == "incidental_management" {
+                clarification::affected(&records, &q)?
+            } else {
+                clarification::affected_for_work(&records, &q, &scope)?
+            };
+            if impact.contains_key("*") || scope.iter().any(|path| impact.contains_key(path)) {
+                return Ok(Some(Readiness::NeedsDecision {
+                    question: q.title,
+                    next: include_str!("../../resources/prompts/task/parallel-question.md").into(),
+                }));
+            }
+        }
+        Ok(None)
     }
 }

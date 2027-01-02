@@ -1,1 +1,4 @@
-{policy} Review independent scope separately from decisions needed later. An explicit unknown that leaves the proposed work valid under either answer can stand in the first draft. If mixed with claims, check each claim and request a wording split when needed. Ask for a choice only if this deliverable depends on resolving it now. A staged reply cannot authorize a plan. Check that rehearsal, live-data access, pilot and launch gates are distinct where applicable. For code observations require precise source lines for each positive or absence claim.
+
+### BRD and delivery plan
+Check that independent work remains valid under either answer. Do not require an answer just to record an open choice. Classify a separate, explicitly undecided unit as unknown. A material choice for later implementation can stay open here. Reject unsupported commitments and exclusions. Separate rehearsal, live-data access, pilot and launch gates.
+For a mixed claim and open choice, request a wording split preserving the claim and any existing Question link. Require a decision only when this deliverable depends on an answer now.

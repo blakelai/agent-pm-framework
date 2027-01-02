@@ -356,7 +356,7 @@ fn design_fields(m: &Value, kind: &str) -> Result<bool> {
             "parents" => kind == "requirement" || kind == "pbi",
             "requirement_kind" => kind == "requirement" && matches!(v.as_str(), Some("FR" | "NFR")),
             "depends_on" => kind == "pbi" && v.as_array().is_some_and(Vec::is_empty),
-            "work_type" | "satisfies" => kind == "pbi",
+            "work_type" | "satisfies" | "ac_requirements" => kind == "pbi",
             "delivery_status" => kind == "pbi" && v == "proposed",
             "workflow_status" => v == "draft",
             "requirements" | "covers_ac" => kind == "testcase",

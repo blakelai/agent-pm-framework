@@ -206,6 +206,7 @@ impl Session {
 // run_controlled without consuming the operation. Tools reenter the executor.
 pub(super) enum AuthorStep {
     Tools,
+    RetryRevision,
     EndTurn,
 }
 
@@ -216,6 +217,10 @@ impl Runtime {
         mut completion: crate::provider::Completion,
         events: &UnboundedSender<Event>,
     ) -> Result<AuthorStep> {
+        let first = s
+            .operation
+            .as_ref()
+            .is_some_and(|op| op.start == s.history.len());
         s.record_tool_executions(&mut completion.calls)?;
         s.usage = completion.usage.clone();
         s.last_output = completion.text.clone();
@@ -244,7 +249,55 @@ impl Runtime {
             return Err(s.empty_response(true));
         }
         if let Some(selection) = s.selection() {
-            s.advance(Step::Text(selection.discovery(&self.workspace)), events);
+            let readiness = selection.discovery(&self.workspace);
+            if s.scheduled_revision() {
+                selection.verify(&self.workspace, s)?;
+                let retry = first && matches!(readiness, Readiness::Unknown { .. });
+                let previous_bytes = s.last_output.len();
+                let status = format!(
+                    "{} already published · adoption pending in {} · no draft saved.",
+                    selection.question_id, selection.target
+                );
+                if retry {
+                    s.last_output = format!("{status} Retrying the selected revision once.");
+                    s.history.push(json!({"role":"user","content":include_str!("../../resources/prompts/task/retry-adoption.md")}));
+                } else {
+                    let waiting =
+                        s.has_pending_decision(&self.workspace)? || !s.blocked_questions.is_empty();
+                    if waiting
+                        && matches!(readiness, Readiness::Unknown { .. })
+                        && s.operation
+                            .as_ref()
+                            .is_some_and(|op| op.negative_reviews.is_empty())
+                    {
+                        s.pause_for_readiness(
+                            Readiness::NoProgress {
+                                next: include_str!(
+                                    "../../resources/prompts/task/resume-adoption.md"
+                                )
+                                .into(),
+                            },
+                            events,
+                        );
+                    } else {
+                        s.advance(Step::Text(readiness), events);
+                    }
+                    s.last_output = format!("{status} {}", s.last_output);
+                    if waiting {
+                        s.status = Status::WaitingClarification;
+                    }
+                }
+                let _ = events.send(Event::ReplaceText {
+                    previous_bytes,
+                    text: s.last_output.clone(),
+                });
+                return Ok(if retry {
+                    AuthorStep::RetryRevision
+                } else {
+                    AuthorStep::EndTurn
+                });
+            }
+            s.advance(Step::Text(readiness), events);
             return Ok(AuthorStep::EndTurn);
         }
         self.refresh_questions(s)?;

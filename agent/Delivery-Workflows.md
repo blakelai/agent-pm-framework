@@ -58,10 +58,26 @@ Benefit values are displayed as supplied; the tool does not infer causality, tar
 
 ## Agent access, validation and compatibility
 
-The Agent can call pm with command delivery and an empty args list, or a user can run pm-agent --vault PATH pm delivery. The result includes recorded state, current structural problems and next-gate information. It is read-only, needs no approval, and creates no output artifact. An available report can contain problems; inspect its problem and per-record problem fields. The same checks run during form preview/save and pm validate, including records edited in Obsidian. Invalid delivery-v1 releases cannot satisfy coverage.
+The Agent can call pm with command delivery and an empty args list, or a user can run pm-agent --vault PATH pm delivery. The result includes recorded state, current structural problems and next-gate information. It is read-only, needs no approval, and creates no output artifact. An available report can contain problems; inspect its problem and per-record problem fields. Form preview and save require current scope and proof for a new outcome. When inspecting existing completed items and recorded acceptances, pm validate checks the recorded evidence against the approved baseline. An unresolved legacy criterion mapping or a newer requirement draft prompts review. Neither grants current verification. Recheck the precise AC, requirement locator and execution proof before a new acceptance or release. Invalid delivery-v1 releases cannot satisfy coverage.
 
 The Agent's write_draft capability remains draft-only and cannot invoke the human editor's save path. A structurally complete next gate is not an actual decision; request the missing event or evidence instead of setting an outcome automatically.
 
 Existing Change and Release records without workflow_schema retain legacy validation/coverage behavior. The Delivery view explicitly labels them legacy and excludes them from editing and delivery-v1 readiness claims. It does not silently migrate history. Create a delivery-v1 draft linked through previous_records, supply actual evidence, and review it. UAT and Benefit records require the new schema; unknown schema values fail validation.
 
 The view rechecks current inputs when loaded or refreshed, including automatic refresh after local knowledge or baseline changes. Later failed tests, rescinded baselines or changed links can therefore flag an old recorded outcome; its original state and bytes are retained. These findings prompt review and do not automatically revoke a historical decision. Signed/tamper-proof audit is not implemented.
+
+## Candidate and history
+
+For one deployable set `candidate_build` to the exact tested build. For a coordinated release leave that field null and use `candidate_manifest: ["api@x", "web@y"]`. Each run records its exact component-qualified build. Each component has one version. Select actual passes covering the complete candidate. A pass on api@x supplies no proof for api@y.
+
+The editor freezes `delivery_scope` at acceptance and go, including the baseline digest, approval record, item and case identities, criterion mapping and selected execution evidence. A historical inspection reads that scope. New readiness checks the accepted scope and today's applicable results again. A failure before review supersedes an older pass. A later failure blocks a new go while the earlier acceptance remains recorded. Use a new linked record for a changed decision.
+
+`pm coverage` keeps `releases` for matches to current results. Inspect `historical_releases` for recorded observations, including legacy references marked unverified. Open `pm delivery` for the saved scope. Older records lacking proof cannot authorize a new release. Record a measured benefit against a released scope and an actual observation window.
+
+Match decision authority by canonical record and exact block. A whole-document decision applies to a whole-document reference. It does not silently select a narrower scope. A UAT requirement roster can name the whole version while the item and case agree on the selected block. Explicitly scoped UAT entries must match those selections. Use the same item and run scope for release as for UAT.
+
+A supporting decision must be effective by the event it authorizes. Preserve the decision and the observations behind it. Replacing or withdrawing that evidence requires new review. Unknown execution actors, environments and builds supply no current pass credit. A block cited for execution is part of the proof identity.
+
+For a new acceptance or go, compare runs within the candidate before selecting the latest result. Only valid captured evidence can establish a different build. Unknown builds and contradictory snapshots cannot exclude a possible failure. General completion and coverage still compare results across builds. Recheck a ready release after changing its inputs. The prior decision remains visible.
+
+Cite an actual project log entry, reference, verified claim or intact source for the observation. The operator is responsible for its content. A test design or simulation cannot stand in for an approval, execution, release event or measurement. Freeze acceptance and Definition of Done evidence with each accepted item. Record a measurement at or after the release instant, accounting for timezone offsets.

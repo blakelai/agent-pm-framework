@@ -113,7 +113,7 @@ enum Command {
         args: Vec<String>,
     },
     #[command(about = msg!(help.run_or_resume_an_agent_task))]
-    Chat(chat_cli::ChatArgs),
+    Chat(Box<chat_cli::ChatArgs>),
     #[command(about = msg!(help.set_or_inspect_evidence_backed_goals))]
     Goal {
         #[command(subcommand)]

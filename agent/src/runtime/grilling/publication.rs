@@ -163,8 +163,7 @@ impl<'a> Support<'a> {
         let mut stale = BTreeSet::new();
         for (path, digest) in self.pins {
             if q.metadata["draft_context"].get(path).is_some()
-                || w.read(path)
-                    .is_ok_and(|bytes| hash(bytes.as_bytes()) == *digest)
+                || crate::sources::citation_digest(w, path).is_ok_and(|sha| sha == *digest)
             {
                 continue;
             }

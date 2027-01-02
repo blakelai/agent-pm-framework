@@ -6,7 +6,6 @@ use std::ops::Range;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Known {
-    Stage,
     Resume,
     Reconcile,
 }
@@ -28,14 +27,6 @@ impl Spec {
     }
 }
 pub(super) const SPECS: &[Spec] = &[
-    Spec {
-        kind: Known::Stage,
-        name: "/stage",
-        aliases: &[],
-        argument: "STAGE",
-        optional: false,
-        description: msg!(completion.choose_a_workflow_stage_for_a),
-    },
     Spec {
         kind: Known::Resume,
         name: "/resume",
@@ -59,6 +50,47 @@ pub(super) fn known(input: &str) -> Option<(&'static Spec, &str)> {
         .iter()
         .find(|spec| spec.name == name || spec.aliases.contains(&name))
         .map(|spec| (spec, args.trim()))
+}
+pub(super) fn legacy_control(input: &str) -> bool {
+    matches!(
+        input.split_whitespace().next(),
+        Some(
+            "/recover-questions"
+                | "/answer"
+                | "/questionnaire"
+                | "/approve"
+                | "/deny"
+                | "/confirm-answer"
+                | "/cancel-answer"
+                | "/discard-pending"
+                | "/reconcile"
+                | "/force-withdraw-question"
+                | "/stage"
+                | "/goal"
+                | "/continue-independent"
+                | "/decision-draft"
+                | "/finish-grilling"
+                | "/work-scope"
+                | "/exclude-question"
+        )
+    )
+}
+pub(super) fn visible(input: &str) -> bool {
+    !legacy_control(input) && !matches!(input, "/session" | "/quit")
+}
+pub(super) fn ordinary_help() -> String {
+    COMMANDS
+        .iter()
+        .filter(|(name, _)| visible(name))
+        .map(|(name, description)| format!("{name}  {description}"))
+        .chain(
+            SPECS
+                .iter()
+                .filter(|s| visible(s.name))
+                .map(|s| format!("{}  {}", s.usage(), s.description)),
+        )
+        .collect::<Vec<_>>()
+        .join("\n")
 }
 pub const COMMANDS: &[(&str, &str)] = &[
     (
@@ -110,8 +142,8 @@ pub const COMMANDS: &[(&str, &str)] = &[
         "/probe last",
         msg!(completion.read_the_last_saved_provider_observation),
     ),
-    ("/session", msg!(completion.list_saved_sessions)),
-    ("/sessions", msg!(completion.alias_for_session)),
+    ("/session", msg!(completion.alias_for_session)),
+    ("/sessions", msg!(completion.list_saved_sessions)),
     (
         "/delete-session",
         msg!(completion.review_deletion_of_a_saved_session),
@@ -333,20 +365,8 @@ pub fn suggest(editor: &Editor, skills: &[Item], active_turn: bool) -> Option<Po
     {
         (start..end, token.to_string(), skills.to_vec(), true)
     } else if before.starts_with('/') && !before.contains('\n') {
-        let mut query = before.to_owned();
-        let options = if let Some((spec, argument)) = known(before)
-            && spec.kind == Known::Stage
-            && before.len() > spec.name.len()
-        {
-            query = format!("{} {argument}", spec.name);
-            crate::runtime::STAGES
-                .iter()
-                .map(|(name, _, _)| Item {
-                    value: format!("{} {name}", spec.name),
-                    description: msg!(completion.workflow_stage_new_sessions_only).into(),
-                })
-                .collect()
-        } else if before.starts_with("/language ") {
+        let query = before.to_owned();
+        let options = if before.starts_with("/language ") {
             [
                 ("auto", msg!(completion.follow_user_preference)),
                 ("en", msg!(completion.english)),
@@ -557,12 +577,12 @@ mod tests {
         e.insert("$pm-review $ri");
         assert_eq!(suggest(&e, &skills, false).unwrap().range.start, 11);
         e.clear();
-        e.insert("/sta prd");
+        e.insert("/res prd");
         e.cursor = 4;
         let mut p = suggest(&e, &skills, false).unwrap();
-        p.selected = p.items.iter().position(|i| i.value == "/stage").unwrap();
+        p.selected = p.items.iter().position(|i| i.value == "/resume").unwrap();
         p.insert(&mut e);
-        assert_eq!(e.text, "/stage prd");
+        assert_eq!(e.text, "/resume prd");
     }
     #[test]
     fn recall_restores_multiline_unicode_draft_and_cursor() {
@@ -589,7 +609,10 @@ mod command_specs {
     #[test]
     fn help_dispatch_and_picker_share_command_names() {
         for spec in SPECS {
-            assert!(super::super::view::help().contains(&spec.usage()));
+            assert_eq!(
+                super::super::view::help().contains(&spec.usage()),
+                visible(spec.name)
+            );
             assert_eq!(
                 known(&format!("{}　example", spec.name)).unwrap().1,
                 "example"

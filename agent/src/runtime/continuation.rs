@@ -8,6 +8,8 @@ use super::*;
 pub(super) struct Operation {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(super) selection: Option<decision_draft::Selection>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(super) scheduled: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(super) guidance_sha256: Option<String>,
     // A clean stop before consuming a selected review, never a write grant.
@@ -153,6 +155,7 @@ impl Session {
             guidance_sha256: None,
             guidance_pause: None,
             selection: None,
+            scheduled: false,
             start: self.history.len(),
             stop: None,
             resumed_drafts,
@@ -173,7 +176,7 @@ impl Session {
         &self,
         w: &Workspace,
     ) -> Result<(Option<Continuation>, Vec<ClarificationReceipt>)> {
-        let receipts = self.clarification_receipts(w)?;
+        let receipts = self.display_receipts(w)?;
         Ok((self.continuation_with_receipts(w, &receipts)?, receipts))
     }
 

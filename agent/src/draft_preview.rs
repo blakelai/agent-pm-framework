@@ -15,6 +15,8 @@ const BASELINES: &str = "00_Governance/Baselines";
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Preview {
+    #[serde(default)]
+    claim_base: Option<String>,
     pub id: String,
     pub path: String,
     pub text: String,
@@ -117,6 +119,7 @@ impl Preview {
             "Draft preview exceeds 96 KiB; narrow the proposal so it can be reviewed in full"
         );
         Ok(Self {
+            claim_base: crate::claims::base(w, &packet.path)?,
             id: uuid::Uuid::new_v4().to_string(),
             path: packet.path.clone(),
             text,
@@ -137,24 +140,14 @@ impl Preview {
     ) -> Result<Packet> {
         let w = &runtime.workspace;
         ensure!(
+            self.claim_base == crate::claims::base(w, &self.path)?,
+            "Claim snapshot changed since preview"
+        );
+        ensure!(
             self.call_sha256 == hash(&serde_json::to_vec(call)?),
             "Draft call changed"
         );
-        let packet = if self.scoped_prd && crate::runtime::estimate_command(args) {
-            session.estimate_packet(w, args)?
-        } else if self.scoped_prd {
-            let (meta, _) = parse_note(crate::tools::string(args, "content")?)?;
-            runtime.scoped_packet(
-                session,
-                args,
-                &(
-                    crate::tools::string(&meta, "id")?.into(),
-                    crate::tools::string(&meta, "type")?.into(),
-                ),
-            )?
-        } else {
-            Packet::prepare(w, args)?
-        };
+        let packet = runtime.recheck_document(session, args, self.scoped_prd)?;
         ensure!(
             self.packet_sha256 == packet.fingerprint()?,
             "Draft or evidence changed"

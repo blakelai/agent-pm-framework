@@ -140,9 +140,60 @@ impl Session {
     }
 }
 
+pub(super) fn metadata_feedback(w: &Workspace, args: &Value, text: &str) -> Result<Option<Value>> {
+    let target = tools::string(args, "path")?;
+    let d = crate::records::parse_document(target, text)?;
+    if !matches!(d.kind.as_str(), "brd" | "prd" | "requirement" | "pbi") {
+        return Ok(None);
+    }
+    let records = crate::records::Records::for_edit(w)?;
+    let citations = args["citations"].as_array().context("Missing citations")?;
+    let gaps = crate::validation::draft_gaps(&records, &d);
+    for name in d.metadata["contexts"].as_array().into_iter().flatten() {
+        let name = name.as_str().context("Invalid contexts entry")?;
+        let Some(doc) = crate::validation::glossary_for(&records, name)? else {
+            return Ok(Some(
+                json!({"status":"revision_required","stage":"before_review","path":target,"field":"contexts","code":"CONTEXT","context":name,"instruction":format!("Unknown context {name}. Read CONTEXT-MAP.md and read the applicable glossary. Use its source_ref in metadata.contexts for Chat, or its context ID in a Vault note. Leave contexts empty for partial work if necessary.")}),
+            ));
+        };
+        if !crate::validation::glossary_pinned(doc, citations)? {
+            return Ok(Some(
+                json!({"status":"revision_required","stage":"before_review","path":target,"field":"contexts","code":"GLOSSARY_PIN_REQUIRED","context":name,"missing_citation":{"path":doc.path,"sha256":doc.hash},"instruction":"Read the applicable glossary and include its exact current pin in write_draft citations."}),
+            ));
+        }
+    }
+    if matches!(d.kind.as_str(), "prd" | "requirement")
+        && gaps
+            .iter()
+            .any(|g| g.field == crate::validation::DraftField::Evidence)
+    {
+        return Ok(Some(
+            json!({"status":"revision_required","stage":"before_review","path":target,"gaps":gaps,"instruction":"Cite a current original or verified parent claim. EVD synthesis is optional."}),
+        ));
+    }
+    Ok(None)
+}
+
+// The legacy adapter accepts raw pins and has its own document reader.
+pub(super) fn evidence_feedback(
+    w: &Workspace,
+    args: &Value,
+    meta: &Value,
+    selected: Option<&crate::records::Records>,
+) -> Result<Option<Value>> {
+    Ok(
+        missing_evidence(w, args, meta, selected)?.map(|mut feedback| {
+            feedback["error"] = json!(include_str!(
+                "../../resources/prompts/task/legacy-missing-citations.md"
+            ));
+            feedback
+        }),
+    )
+}
+
 /// Return repair data for a new draft submission. A typed link is not a
 /// citation. Never alter the author's pins or mint a read receipt here.
-pub(super) fn evidence_feedback(
+pub(super) fn missing_evidence(
     w: &Workspace,
     args: &Value,
     meta: &Value,
@@ -199,7 +250,7 @@ pub(super) fn evidence_feedback(
             invalid.push(index);
             continue;
         };
-        let Ok(path) = records.resolve_path(link) else {
+        let Ok((claim, _)) = crate::traceability::reference(records, link) else {
             invalid.push(index);
             if let Some(evidence) = records
                 .target_hint(link, &["evidence"])
@@ -209,7 +260,7 @@ pub(super) fn evidence_feedback(
             }
             continue;
         };
-        let Some(evidence) = evidence_at(&path) else {
+        let Some(evidence) = evidence_at(&claim.path) else {
             invalid.push(index);
             continue;
         };
@@ -287,7 +338,6 @@ pub(super) fn evidence_feedback(
         return Ok(None);
     }
     Ok(Some(json!({
-        "error":include_str!("../../resources/prompts/task/missing-citations.md"),
         "missing_citations":missing,
         "archive_evidence":archives,
         "stale_citations":stale,
@@ -338,4 +388,28 @@ pub(super) fn archive_context<'a>(
         include_str!("../../resources/prompts/task/archive.md"),
         archives = serde_json::to_string(&archives)?
     ))
+}
+
+pub(super) fn report_readiness(
+    w: &Workspace,
+    packet: &grounding::Packet,
+    value: &mut Value,
+    feedback: Option<Value>,
+) -> Result<()> {
+    // Preserve all repair details. Only the operation envelope changes
+    // when preflight describes downstream readiness on an unchanged save.
+    let mut readiness = feedback.unwrap_or_else(|| json!({}));
+    let d = crate::records::parse_document(&packet.path, &packet.candidate)?;
+    let records = crate::records::Records::for_edit(w)?;
+    let gaps = crate::validation::draft_gaps(&records, &d);
+    if !gaps.is_empty() {
+        readiness["gaps"] = json!(gaps);
+    }
+    if readiness != json!({}) {
+        readiness["stage"] = json!("downstream");
+        readiness["status"] = json!("partial");
+        readiness["path"] = json!(packet.path);
+        value["readiness"] = readiness;
+    }
+    Ok(())
 }

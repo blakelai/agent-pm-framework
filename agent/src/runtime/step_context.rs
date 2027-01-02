@@ -110,6 +110,38 @@ impl Runtime {
     }
 
     fn guidance(&self, s: &Session) -> Result<Guidance> {
+        if let Some(chat) = &s.chat {
+            let skills::Guidance {
+                catalog,
+                methods,
+                stamps,
+            } = s.method_context(&self.workspace)?;
+            let mut core = format!(
+                include_str!("../../resources/prompts/author/chat.md"),
+                language = self.workspace.language()?,
+                response = s.response_language.as_deref().unwrap_or("user language")
+            );
+            for path in REQUIRED_GOVERNANCE {
+                core.push_str(&format!(
+                    "\n--- Governance: {path} ---\n{}",
+                    self.workspace.read(path)?
+                ));
+            }
+            core.push('\n');
+            core.push_str(grounding::STANDARD);
+            let mut tools = chat.specs();
+            tools.extend_from_slice(self.mcp.specs());
+            ensure!(
+                core.len() + catalog.len() + methods.len() < 180000,
+                "Context too large"
+            );
+            return Ok(Guidance {
+                stable: StableContext { core, catalog },
+                methods,
+                stamps,
+                tools,
+            });
+        }
         let stable = self.core_instructions(s)?;
         let mut prompt = String::new();
         let skills::Guidance {
@@ -147,10 +179,26 @@ impl Runtime {
         );
         let mut specs = tools::specs();
         specs.extend_from_slice(self.mcp.specs());
+        if self.interactive_chat
+            && s.chat_objective.is_some()
+            && !s.goal.as_ref().is_some_and(Goal::is_active)
+        {
+            specs.extend(task::delegation::specs());
+        }
         specs.push(ToolSpec {
             name: "resolve_clarification".into(),
             description: tool_text!(clarification.resolve_clarification).into(),
-            parameters: json!({"type":"object","properties":{"path":{"type":"string"},"resolution":{"type":"string"},"disposition":{"type":"string","enum":["decision","deferred","ambiguous","partial_estimate","expected_only","confirm_ranges"]},"pbi_path":{"type":"string"},"expected_days":{"type":"number"},"pending_question":{"type":"string"}},"required":["path","resolution","disposition"],"additionalProperties":false}),
+            parameters: json!({
+                "type":"object","properties":{
+                    "path":{"type":"string","description":tool_text!(clarification.path)},
+                    "resolution":{"type":"string","description":tool_text!(clarification.resolution)},
+                    "disposition":{"type":"string","description":tool_text!(clarification.disposition),"enum":["decision","partial_decision","deferred","ambiguous","partial_estimate","expected_only","confirm_ranges"]},
+                    "pbi_path":{"type":"string","description":tool_text!(clarification.pbi_path)},
+                    "expected_days":{"type":"number","description":tool_text!(clarification.expected_days)},
+                    "pending_question":{"type":"string","description":tool_text!(clarification.pending_question)},
+                    "unresolved":{"type":"string","description":tool_text!(clarification.unresolved)}
+                },"required":["path","resolution","disposition"],"additionalProperties":false
+            }),
         });
         if s.selection().is_some() {
             if let Some(write) = specs.iter_mut().find(|t| t.name == "write_draft") {
@@ -193,7 +241,7 @@ impl Runtime {
             .is_some_and(|last| last.skills != g.stamps);
         ensure!(
             s.pending.is_empty() || !changed,
-            "Skills changed while a tool is pending; restore the recorded versions or use /discard-pending (CLI --discard-pending) before continuing"
+            "Skills changed while a tool is pending; restore the recorded versions or review the queue before continuing"
         );
         if let Some(op) = s.operation.as_ref().filter(|op| op.selection.is_some()) {
             let digest = hash(g.review_basis().as_bytes());
@@ -223,6 +271,7 @@ impl Runtime {
 
     // No activation, repinning or request reservation at a review checkpoint.
     pub(super) fn check_review_guidance(&self, s: &mut Session, call: &Call) -> Result<()> {
+        s.verify_pending_methods(&self.workspace)?;
         if s.selection().is_some() {
             ensure!(
                 s.operation
@@ -280,7 +329,10 @@ impl AuthorContext {
         s: &mut Session,
         events: &UnboundedSender<Event>,
     ) -> Result<ContextSnapshot> {
-        let guidance = self.guidance(runtime, s, events)?;
+        let mut guidance = self.guidance(runtime, s, events)?;
+        if !s.is_chat() {
+            guidance.tools.retain(|t| s.available_during_task(&t.name));
+        }
         let active = runtime.config.active()?;
         let protocol = &active.protocol;
         let changed = runtime.provider_changed(s)?;
@@ -318,6 +370,29 @@ impl AuthorContext {
                 "Continuing saved conversation with provider {} (model {}).",
                 runtime.config.provider, active.model
             )));
+        }
+        if let Some(chat) = &s.chat {
+            let mut task = chat.snapshot()?;
+            task.push_str(&chat.decision_context(s, &runtime.workspace, &mut wire_history)?);
+            let terminal = crate::provider::Terminal {
+                context_sha256: hash(&serde_json::to_vec(&(
+                    &guidance.stable.core,
+                    &guidance.methods,
+                    &task,
+                ))?),
+                ..Default::default()
+            };
+            return Ok(ContextSnapshot {
+                terminal,
+                stable: guidance.stable,
+                task,
+                step: StepContext {
+                    methods: guidance.methods,
+                    tools: guidance.tools,
+                    evidence: String::new(),
+                },
+                history: wire_history,
+            });
         }
         let receipts = s.clarification_receipts(&runtime.workspace)?;
         // Preserve the previous diagnosis across compaction without treating

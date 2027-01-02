@@ -1,0 +1,26 @@
+nextest-version = "0.9.155"
+
+[profile.ci]
+fail-fast = { max-fail = 1, terminate = "immediate" }
+failure-output = "immediate"
+retries = 0
+
+[profile.ci.junit]
+path = "junit.xml"
+
+# Prioritize representative regressions, followed by the previously measured long cases.
+[[profile.ci.overrides]]
+filter = '''
+    test(=author_guidance::compound_reply_publishes_only_reviewed_part)
+    | test(=responses_protocol_executes_the_same_grounding_gate)
+    | test(=mcp_stdio_tool_selection_and_calls)
+'''
+priority = 100
+
+[[profile.ci.overrides]]
+filter = '''
+    test(=partial_estimate_review_handoff)
+    | test(=source_review_recovers_published_decision_and_tracks_adoption)
+    | test(=greenfield_draft_context_survives_reviewed_revisions)
+'''
+priority = 50

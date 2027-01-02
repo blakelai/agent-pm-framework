@@ -1029,3 +1029,238 @@ async fn git_revision_and_dirty_state_are_read_without_running_repository_hooks(
     assert_ne!(new["id"], old["id"]);
     assert!(!repo.join(".git/fixture-hook-ran").exists());
 }
+
+#[tokio::test]
+async fn native_creation_reserves_ids_before_writing_sources_or_registering_repositories() {
+    let dir = fixture();
+    let w = Workspace::open(&dir.path().join("native")).unwrap();
+    let input = "01_Sources/Inbox/request.md";
+    fs::create_dir_all(w.path("01_Sources/Inbox").unwrap()).unwrap();
+    fs::write(w.path(input).unwrap(), "First").unwrap();
+    let id = format!("SRC-{}", &hash(b"First")[..16]);
+    let canonical = format!("01_Sources/Notes/{id}.md");
+    let moved = "01_Sources/Notes/moved.md";
+    let ingest = [input];
+    assert_eq!(run(&w, "intake", &[]).await["exit_code"], 0);
+    let text = w.read(&canonical).unwrap();
+    assert_eq!(run(&w, "ingest", &ingest).await["exit_code"], 0);
+    fs::rename(w.path(&canonical).unwrap(), w.path(moved).unwrap()).unwrap();
+    assert_eq!(run(&w, "ingest", &ingest).await["exit_code"], 2);
+    assert_eq!(run(&w, "intake", &[]).await["failed"], 1);
+    assert!(!w.path(&canonical).unwrap().exists());
+    fs::rename(w.path(moved).unwrap(), w.path(&canonical).unwrap()).unwrap();
+    fs::write(w.path(&canonical).unwrap(), text.replace(&id, "SRC-WRONG")).unwrap();
+    assert_eq!(run(&w, "ingest", &ingest).await["exit_code"], 2);
+    fs::write(w.path(&canonical).unwrap(), &text).unwrap();
+    let future = format!("SRC-{}", &hash(b"Second")[..16]);
+    fs::write(w.path("01_Sources/Assets/alias.txt").unwrap(), "First").unwrap();
+    assert_eq!(
+        run(&w, "ingest", &["01_Sources/Assets/alias.txt"]).await["exit_code"],
+        2
+    );
+    for key in [&future, "REPO-demo", "REPORT-PLAN"] {
+        let saved = run(
+            &w,
+            "evidence",
+            &[
+                "--id",
+                key,
+                "--source",
+                &id,
+                "--claim",
+                "First",
+                "--locator",
+                "text:1",
+            ],
+        )
+        .await;
+        assert_eq!(saved["exit_code"], 0, "{saved}");
+    }
+    let report = run(&w, "plan", &[]).await;
+    assert_eq!(report["exit_code"], 2);
+    assert!(
+        report["stderr"]
+            .as_str()
+            .unwrap()
+            .contains("Duplicate document ID"),
+        "{report}"
+    );
+    fs::write(w.path("01_Sources/Inbox/two.md").unwrap(), "Second").unwrap();
+    assert_eq!(run(&w, "intake", &[]).await["failed"], 1);
+    assert!(
+        !w.path(&format!("01_Sources/Notes/{future}.md"))
+            .unwrap()
+            .exists()
+    );
+    assert!(
+        !w.path(&format!("01_Sources/Extracted/{future}.md"))
+            .unwrap()
+            .exists()
+    );
+    assert_eq!(
+        run(
+            &w,
+            "evidence",
+            &[
+                "--id",
+                "EVD-MIX",
+                "--source",
+                &id,
+                "--claim",
+                "First",
+                "--locator",
+                "text:1",
+                "--end",
+                "1"
+            ]
+        )
+        .await["exit_code"],
+        2
+    );
+    assert!(!w.path("01_Sources/Evidence/EVD-MIX.md").unwrap().exists());
+    let repo = "01_Sources/Assets/repository";
+    assert_eq!(
+        run(&w, "repo-add", &["--id", "demo", "--path", repo]).await["exit_code"],
+        2
+    );
+    assert!(
+        !w.path("03_Systems/Repositories/REPO-demo.md")
+            .unwrap()
+            .exists()
+    );
+    let long = "x".repeat(80);
+    let full = format!("REPO-{long}");
+    assert_eq!(
+        run(&w, "repo-add", &["--id", &long, "--path", repo]).await["exit_code"],
+        0
+    );
+    let inspected = run(&w, "inspect", &[&full]).await;
+    assert_eq!(inspected["exit_code"], 0, "{inspected}");
+    assert!(records::identifier(&full).is_err());
+    assert_eq!(
+        run(&w, "repo-add", &["--id", &full, "--path", repo]).await["exit_code"],
+        2
+    );
+    let sync = run(&w, "sync", &["--repo", &long]).await;
+    assert_eq!(sync["exit_code"], 0, "{sync}");
+    let files = tools::execute(&w, "list_source_files", &json!({"source_id":full}))
+        .await
+        .unwrap();
+    let file = &files["files"][0];
+    tools::execute(
+        &w,
+        "query_context",
+        &json!({"query":file["path"],"expect_sha256":file["sha256"]}),
+    )
+    .await
+    .unwrap();
+    fs::write(
+        w.path("04_Requirements/Invalid.md").unwrap(),
+        "---\ntype: brd\nid: REPO-reserved\nnested:\n  invalid: true\n---\n",
+    )
+    .unwrap();
+    let rejected = run(&w, "repo-add", &["--id", "reserved", "--path", repo]).await;
+    assert_eq!(rejected["exit_code"], 2, "{rejected}");
+    assert!(
+        rejected["stderr"]
+            .as_str()
+            .unwrap()
+            .contains("Duplicate document ID")
+    );
+    assert_eq!(w.read(&canonical).unwrap(), text);
+}
+
+#[test]
+fn registration_drift_cannot_publish_captures_or_evidence() {
+    let dir = fixture();
+    let w = Workspace::open(&dir.path().join("native")).unwrap();
+    let pm = |args: &[&str]| {
+        Command::new(env!("CARGO_BIN_EXE_pm-agent"))
+            .arg("--vault")
+            .arg(&w.root)
+            .arg("pm")
+            .args(args)
+            .output()
+            .unwrap()
+    };
+    assert!(
+        pm(&[
+            "repo-add",
+            "--id",
+            "demo",
+            "--path",
+            "01_Sources/Assets/repository"
+        ])
+        .status
+        .success()
+    );
+    let path = w.path("03_Systems/Repositories/moved.md").unwrap();
+    fs::rename(
+        w.path("03_Systems/Repositories/REPO-demo.md").unwrap(),
+        &path,
+    )
+    .unwrap();
+    let sync = ["sync", "--repo", "demo"];
+    let ev = [
+        "evidence",
+        "--mnemonic",
+        "DEMO",
+        "--repo",
+        "demo",
+        "--path",
+        "src/handler.rs",
+        "--start",
+        "1",
+        "--end",
+        "1",
+        "--claim",
+        "handler",
+    ];
+    let snapshots = || {
+        fs::read_dir(w.path("03_Systems/Snapshots").unwrap())
+            .into_iter()
+            .flatten()
+            .map(|e| e.unwrap().file_name())
+            .collect::<std::collections::BTreeSet<_>>()
+    };
+    for synced in [false, true] {
+        let original = fs::read_to_string(&path).unwrap();
+        if synced {
+            fs::write(
+                w.path("01_Sources/Assets/repository/src/new.rs").unwrap(),
+                "changed",
+            )
+            .unwrap();
+        }
+        let before = snapshots();
+        for (key, value) in [
+            ("repo_id", "other"),
+            ("type", "reference"),
+            ("id", "REPO-other"),
+        ] {
+            let (mut m, b) = parse_note(&original).unwrap();
+            m[key] = json!(value);
+            let drift = note(m, &b).unwrap();
+            fs::write(&path, &drift).unwrap();
+            for args in [&sync[..], &ev[..]] {
+                let out = pm(args);
+                assert!(!out.status.success(), "{synced} {key} {args:?}");
+                assert_eq!(fs::read_to_string(&path).unwrap(), drift);
+                assert_eq!(snapshots(), before);
+                assert!(!w.path("01_Sources/Evidence/EVD-DEMO.md").unwrap().exists());
+            }
+            if key == "repo_id" {
+                let audit = pm(&["validate"]);
+                assert!(!audit.status.success());
+                assert!(
+                    String::from_utf8_lossy(&audit.stdout).contains("REPOSITORY_IDENTITY"),
+                    "{audit:?}"
+                );
+            }
+        }
+        fs::write(&path, original).unwrap();
+        assert!(pm(&sync).status.success());
+    }
+    let out = pm(&ev);
+    assert!(out.status.success(), "{out:?}");
+}

@@ -110,6 +110,12 @@ pub struct Document {
     pub metadata: Value,
     pub body: String,
 }
+/// Generated report labels are searchable, but only paths address these views.
+/// The managed plan report under 06_Delivery retains its record identity.
+pub(crate) fn report_view(path: &str, meta: &Value) -> bool {
+    path.starts_with("90_Agent/Reports/") && meta["type"] == "report"
+}
+
 pub fn hash(bytes: &[u8]) -> String {
     format!("{:x}", Sha256::digest(bytes))
 }
@@ -275,6 +281,43 @@ impl Workspace {
         );
         fs::read_to_string(&path).with_context(|| format!("Cannot read UTF-8 text\nPath: {}\nRequest a reviewed extraction for binary source material, or restore the correct text file.", path.display()))
     }
+    /// Use the same Vault inventory for new native records and authored drafts.
+    /// Only a revision can reserve the identity already at its own path.
+    pub(crate) fn document_ids_except(
+        &self,
+        revision: Option<&str>,
+    ) -> Result<std::collections::HashSet<String>> {
+        let mut ids = std::collections::HashSet::new();
+        self.visit_documents(crate::records::MANAGED, |path, _| {
+            if revision == Some(path.as_str()) {
+                return Ok(());
+            }
+            // Preserve the flat record parser's ID semantics (including numeric-looking
+            // strings). Identifiable invalid notes still reserve their YAML identity.
+            let id = if crate::records::MANAGED
+                .iter()
+                .any(|root| Path::new(&path).starts_with(root))
+            {
+                crate::records::read(self, &path)
+                    .or_else(|_| self.load_document(path))?
+                    .id
+            } else {
+                self.load_document(path)?.id
+            };
+            ids.extend(id);
+            Ok(())
+        })?;
+        Ok(ids)
+    }
+
+    pub(crate) fn check_document_id(&self, id: &str, revision: Option<&str>) -> Result<()> {
+        ensure!(
+            !self.document_ids_except(revision)?.contains(id),
+            "Duplicate document ID: {id}"
+        );
+        Ok(())
+    }
+
     pub fn documents(&self) -> Result<Vec<Document>> {
         let mut documents = vec![];
         self.visit_documents(&[], |path, _| {
@@ -360,7 +403,11 @@ impl Workspace {
                 .unwrap_or(&relative)
                 .into(),
             kind: metadata["type"].as_str().unwrap_or("Skill").into(),
-            id: metadata["id"].as_str().map(String::from),
+            id: if report_view(&relative, &metadata) {
+                None
+            } else {
+                metadata["id"].as_str().map(String::from)
+            },
             hash: hash(text.as_bytes()),
             metadata,
             body,
@@ -422,7 +469,10 @@ impl Workspace {
                 Ok(())
             };
             if expected_hash.is_some() {
-                atomic_write_with(&target, output.as_bytes(), check)?;
+                atomic_write_with(&target, output.as_bytes(), |file| {
+                    check(file)?;
+                    crate::draft_lifecycle::before_replace(self, relative)
+                })?;
             } else {
                 atomic_create_with(&target, output.as_bytes(), check)?;
             }
@@ -496,7 +546,7 @@ impl Workspace {
         }
         if m["type"] == "pbi" && !m["sprint"].is_null() {
             crate::planning::require_assignment(self, relative, &m, &body)?;
-            crate::planning::effort(&body, false).with_context(|| {
+            crate::planning::estimates::initial(&m, &body).with_context(|| {
                 format!("{}: check the original estimate before assignment", m["id"])
             })?;
         }
@@ -542,6 +592,16 @@ impl Workspace {
                 citation["sha256"] == current,
                 "Source hash mismatch: {path}. Reread this source and review the draft against its current bytes."
             );
+            if let Some((asset, digest)) =
+                crate::source_navigation::extraction_origin(self, path, &current)?
+            {
+                ensure!(
+                    citations
+                        .iter()
+                        .any(|c| c["path"] == asset && c["sha256"] == digest),
+                    "Missing original pin for {path}"
+                );
+            }
             if crate::sources::document_archive(path) {
                 let (text, sha) =
                     crate::source_navigation::archive_extraction(self, path, &current)?;
@@ -581,6 +641,7 @@ impl Workspace {
                 meta["type"] == m["type"],
                 "Preserve the existing document type"
             );
+            crate::draft_lifecycle::check_decision(&meta)?;
             if crate::draft_lifecycle::managed(&meta) {
                 ensure!(
                     crate::draft_lifecycle::editable(&meta),
@@ -594,13 +655,7 @@ impl Workspace {
             );
         }
         let id = m["id"].as_str().unwrap();
-        ensure!(
-            !self
-                .documents()?
-                .iter()
-                .any(|d| d.path != relative && d.id.as_deref() == Some(id)),
-            "Duplicate document ID: {id}"
-        );
+        self.check_document_id(id, Some(relative))?;
         let mut body = body;
         ensure!(
             m.get("capacity_observation").is_none() || m["capacity_source"].is_string(),
@@ -693,6 +748,8 @@ impl Workspace {
         crate::validation::inspect_draft_links(
             &mut crate::records::Records::for_edit(self)?,
             &candidate,
+            &output,
+            citations,
         )?;
         Ok(output)
     }
@@ -978,7 +1035,18 @@ mod tests {
             );
             assert_eq!(w.read(&path).unwrap(), prepared);
         }
-        for kind in ["decision", "system_analysis", "question", "report"] {
+        for kind in [
+            "decision",
+            "system_analysis",
+            "risk",
+            "action",
+            "change",
+            "issue",
+            "benefit",
+        ] {
+            assert!(crate::draft_lifecycle::versioned(kind));
+        }
+        for kind in ["question", "report", "evidence"] {
             assert!(!crate::draft_lifecycle::versioned(kind));
         }
     }
@@ -988,9 +1056,21 @@ mod tests {
         let source = "00_Governance/Project.md";
         let other = "01_Sources/Assets/a.txt";
         atomic_write(&w.path(other).unwrap(), b"one").unwrap();
-        let pins = || {
-            [source, other].map(|p| json!({"path":p,"sha256":hash(w.read(p).unwrap().as_bytes())}))
-        };
+        let asset = "01_Sources/Assets/fixture.txt";
+        atomic_write(&w.path(asset).unwrap(), b"Rule").unwrap();
+        let evd = "01_Sources/Evidence/EVD-V.md";
+        for (p, m) in [
+            (
+                "01_Sources/Notes/SRC-V.md",
+                json!({"type":"source","id":"SRC-V","asset":asset,"sha256":hash(b"Rule")}),
+            ),
+            (
+                evd,
+                json!({"type":"evidence","id":"EVD-V","source_id":"SRC-V","locator":"line 1","source_sha256":hash(b"Rule")}),
+            ),
+        ] {
+            atomic_write(&w.path(p).unwrap(), note(m, "# Rule").unwrap().as_bytes()).unwrap();
+        }
         for (kind, root, id) in [
             ("glossary", "02_Domain", "LANG-V"),
             ("design", "03_Systems/Analysis", "DESIGN-V"),
@@ -1004,7 +1084,36 @@ mod tests {
             ("delivery_plan", "09_Operations", "PLAN-D"),
         ] {
             let path = &format!("{root}/{id}.md");
-            let draft=note(json!({"id":id,"type":kind,"title":"Test","doc_status":"draft","language":"en","version":88}),"# First").unwrap();
+            let mut meta = json!({"id":id,"type":kind,"title":"Test","doc_status":"draft","language":"en","version":88});
+            let input = format!("01_Sources/Assets/{id}.txt");
+            let other = input.as_str();
+            atomic_write(&w.path(other).unwrap(), b"one").unwrap();
+            let mut paths = vec![source, other];
+            match kind {
+                "prd" | "requirement" => {
+                    let parent = if kind == "prd" {
+                        "04_Requirements/BRD-V.md"
+                    } else {
+                        "04_Requirements/PRD-V.md"
+                    };
+                    paths.extend([parent, asset, evd]);
+                    meta["parents"] = json!([parent]);
+                    meta["evidence"] = json!([evd]);
+                }
+                "pbi" => {
+                    paths.push("04_Requirements/REQ-V.md");
+                    meta["satisfies"] = json!(["REQ-V"]);
+                    meta["work_type"] = json!("feature");
+                }
+                _ => (),
+            }
+            let pins = || {
+                paths
+                    .iter()
+                    .map(|p| json!({"path":p,"sha256":hash(w.read(p).unwrap().as_bytes())}))
+                    .collect::<Vec<_>>()
+            };
+            let draft = note(meta, "# First").unwrap();
             let saved = w.save_draft(path, &draft, None, &pins()).unwrap();
             let original = w.read(path).unwrap();
             assert_eq!(parse_note(&original).unwrap().0["version"], 1, "{kind}");
@@ -1044,10 +1153,10 @@ mod tests {
     #[test]
     fn draft_metadata_only_changes_preserve_legacy_bytes_and_protected_targets() {
         let (_dir, w) = workspace();
-        let path = "04_Requirements/PRD-PAPER.md";
+        let path = "04_Requirements/BRD-PAPER.md";
         let source = "00_Governance/Project.md";
         let pins = [json!({"path":source,"sha256":hash(w.read(source).unwrap().as_bytes())})];
-        let meta = json!({"type":"prd","id":"PRD-PAPER","doc_status":"draft","title":"Paper","language":"en","steps":["review","print"],"generated":{"by":"agent","at":"old"}});
+        let meta = json!({"type":"brd","id":"BRD-PAPER","doc_status":"draft","title":"Paper","language":"en","steps":["review","print"],"generated":{"by":"agent","at":"old"}});
         let original = sourced_note(meta.clone(), "# Paper", &pins).unwrap();
         let persist = |bytes: &str| {
             atomic_write(&w.path(path).unwrap(), bytes.as_bytes()).unwrap();
@@ -1094,7 +1203,7 @@ mod tests {
             assert_eq!(w.read(path).unwrap(), bytes);
         }
         assert!(
-            w.prepare_draft("05_Backlog/PRD-PAPER.md", &original, None, &pins)
+            w.prepare_draft("05_Backlog/BRD-PAPER.md", &original, None, &pins)
                 .is_err()
         );
     }
@@ -1141,7 +1250,7 @@ mod tests {
         let source = w.read("00_Governance/Project.md").unwrap();
         let citation = json!({"path":"00_Governance/Project.md","sha256":hash(source.as_bytes())});
         let draft = note(
-            json!({"type":"prd","title":"Draft","id":"PRD-1","language":"en","doc_status":"draft"}),
+            json!({"type":"contract","title":"Draft","id":"PRD-1","language":"en","doc_status":"draft"}),
             "# Draft",
         )
         .unwrap();

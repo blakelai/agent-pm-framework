@@ -17,6 +17,8 @@ Run `pm-agent --vault PATH vault upgrade` for a read-only preview. In a terminal
 
 To continue interactive editing, choose `e` again after saving a partial resolution. The same run retains your edits in memory until you finish, keep the local file, or quit. For an exact-plan upgrade, use `vault upgrade --apply --expect PLAN_SHA256` with the SHA-256 from the preview. This mode never prompts. Repeat `--keep PATH` in both commands for conflicts whose local state you want to preserve. If the plan changes, review a fresh preview. After an interrupted upgrade, run `vault recover` with the executable that began it.
 
+In ordinary Chat, discover documents, history and permitted repository sources with search. Use read with a returned locator and exact lines. The named legacy lookup and delegation tools below apply only in hosts that expose them. Use the direct CLI for standalone requests.
+
 ## Agent source discovery
 
 For registered materials, inspect the actual content before deriving claims. For current-system questions, start with [document-first research](#document-first-system-research).
@@ -122,7 +124,7 @@ Use the charter to identify the scheduling or allocation decision-maker. Once a 
 
 ## Native PM commands
 
-Pass the operation name as `command` and its arguments separately in `args`. For example, `{"command":"materials","args":[]}` lists materials and `{"command":"materials","args":["SRC-ID"]}` inspects one. Use `args: ["--help"]` or the CLI subcommand's `--help` to read one command's arguments without executing it. In native Chat, read a procedure on demand with `read_document`, its guide path and the exact heading as `section`. Section reads support this manual, [material reviews](../agent/Material-Reviews.md), [delivery workflows](../agent/Delivery-Workflows.md), [baselines](../00_Governance/Baselines-and-Changes.md) and [discovery](../00_Governance/Discovery-and-Prioritization.md). The returned SHA-256 covers the whole file.
+Ordinary Chat uses an operation name and typed arguments. For example, {"command":"materials","args":{}} lists materials and {"command":"materials","args":{"id":"SRC-ID"}} inspects one. Use search and read for guidance. The author allowlist is narrower than the operator commands below. In the CLI use the subcommand help to inspect arguments.
 
 ```sh
 pm-agent --vault . pm settings
@@ -188,3 +190,20 @@ Repository snapshots allow up to 2,000 eligible UTF-8 files, 1 MB per file and 2
 Follow the [intake Playbook](../90_Agent/Playbooks/01-Intake.md) for visual review. Multi-context terminology hints apply at passage level.
 
 See [locale catalogs](../90_Agent/Language-Policy.md#deterministic-tools), [OKF bundle checks](../90_Agent/OKF-Profile.md#bundle-production-and-checks), [record fields](../00_Governance/Schema.md#core-record-fields) and [OpenWiki scope](../03_Systems/OpenWiki-Integration.md#scope-and-limitations).
+
+## Native document submission
+
+Codex, Claude Code and other hosts can use the same draft lifecycle without an Author model turn. Use an initialized Vault and a configured provider. Run a read first and retain the returned session ID. The last JSON event includes `submission`. Pass `--submit -` to read the request from stdin.
+
+```sh
+pm-agent --vault "$VAULT" chat --json --submit '{"name":"read","arguments":{"target":"REQ-PRINT"}}'
+pm-agent --vault "$VAULT" chat --json --session "$ID" --submit - < request.json
+pm-agent --vault "$VAULT" chat --json --session "$ID" --inspect
+pm-agent --vault "$VAULT" chat --json --session "$ID" --respond '{"id":"EXACT_INTERACTION_ID","response":{"action":"approve"}}'
+```
+
+Build request.json from the complete proposed note and actual read output. For example, replace the placeholders in
+`{"name":"write_draft","arguments":{"target":"05_Backlog/PBI-PRINT.md","base_ref":null,"content":"COMPLETE_MARKDOWN","citations":[{"evidence_ref":"E_FROM_READ"},{"source_ref":"R_FROM_READ","start_line":5,"end_line":6}]}}`.
+Use null only for creation. For revision read the target and supply its source_ref. Omit generated version, approval, source pins and pending ledger. Use a current decision_ref citation for the authorized published conclusion. Use the same session as the relevant holds. Reads issue no model request. A changed draft requires configured independent review and explicit preview confirmation, which may incur provider costs. Set top-level `"recheck":true` only to submit identical bytes lacking current proof for review. This preserves the document version.
+
+Show the exact preview before asking the operator to approve or deny. Never approve on the operator's behalf. After interruption inspect the existing session and receipt before acting. Reconcile an uncertain write against the actual files. Never reissue it blindly. A saved document has its own claim history in 01_Sources/Claims. Inspect with `pm trace ID`. Files without a verified local receipt convey no current authority.

@@ -10,14 +10,8 @@ use std::{
     path::{Component, Path},
 };
 
-pub const DOCUMENT_TYPES: &[&str] = &[
-    "brd",
-    "prd",
-    "requirement",
-    "glossary",
-    "design",
-    "contract",
-];
+pub(crate) use crate::draft_lifecycle::DOCUMENT_TYPES;
+
 pub fn capture(records: &Records, id: &str, includes: &[String]) -> Result<Value> {
     identifier(id)?;
     ensure!(
@@ -177,13 +171,39 @@ pub fn impact(records: &Records, id: &str) -> Result<Value> {
         if d.kind == "report" {
             continue;
         }
-        let text = format!("{}\n{}", serde_json::to_string(&d.metadata)?, d.body);
+
         let mut refs = BTreeSet::new();
-        for raw in records::wiki_refs(&text) {
-            if let Ok(target) = records.resolve(raw)
-                && let Some(id) = bypath.get(target.path.as_str())
+        if d.kind == "testcase"
+            && let Ok(scope) = crate::traceability::case_scope(records, &d.metadata)
+        {
+            refs.extend(scope.criteria.into_iter().map(|(id, _)| id));
+            refs.extend(scope.requirements.into_iter().filter_map(|d| d.id));
+        }
+        use crate::traceability::{View, relations};
+        for relation in relations(&d.kind, View::InspectionAndEditPaths) {
+            for raw in d.metadata[relation.field()]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(Value::as_str)
             {
-                refs.insert(id.to_string());
+                if let Ok(path) = relation.path(records, d, raw)
+                    && let Some(target) = bypath.get(path.as_str())
+                {
+                    refs.insert(target.to_string());
+                }
+            }
+        }
+        for relation in relations(&d.kind, View::Provenance) {
+            if let Ok(t) = crate::traceability::provenance(records, d, relation)
+                && let Some(id) = &t.id
+            {
+                refs.insert(id.clone());
+            }
+        }
+        for path in crate::traceability::source_paths(&d.metadata) {
+            if let Some(target) = bypath.get(path) {
+                refs.insert(target.to_string());
             }
         }
         if let Some(contexts_value) = d.metadata.get("contexts") {
@@ -208,6 +228,9 @@ pub fn impact(records: &Records, id: &str) -> Result<Value> {
     while let Some(next) = queue.pop_front() {
         if let Some(downstream) = reverse.get(&next) {
             for d in downstream {
+                if crate::traceability::skip_impact(records, id, &next, d) {
+                    continue;
+                }
                 if d != id && reached.insert(d.clone()) {
                     queue.push_back(d.clone());
                 }

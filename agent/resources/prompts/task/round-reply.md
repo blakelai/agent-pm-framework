@@ -1,3 +1,3 @@
 {text}
 
-[Clarification reply for {target}. Session context only. Stage a supported conclusion with resolve_clarification.]
+[Clarification reply for {target}. Session context only. Use resolve_clarification on the actual answer. Apply the Question scope check.]

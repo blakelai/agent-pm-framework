@@ -3,6 +3,7 @@ use crate::{
     baselines,
     records::{self, Records, string},
     sources,
+    traceability::{View, provenance, relations},
     workspace::{Document, Workspace, hash},
 };
 use anyhow::{Context, Result, ensure};
@@ -76,17 +77,14 @@ pub struct DiffLine {
     pub text: String,
 }
 
-pub(crate) fn dependency_fields(kind: &str) -> &'static [&'static str] {
-    match kind {
-        "brd" | "prd" | "requirement" => &["parents"],
-        "pbi" => &["parents", "satisfies", "origins", "depends_on"],
-        "testcase" => &["requirements"],
-        "test_run" => &["cases"],
-        _ => &[],
-    }
-}
-
 pub(crate) fn graph(records: &Records, id: &str) -> Result<(Vec<Candidate>, Vec<String>)> {
+    dependency_graph(records, id, true)
+}
+pub(crate) fn dependency_graph(
+    records: &Records,
+    id: &str,
+    include_navigation: bool,
+) -> Result<(Vec<Candidate>, Vec<String>)> {
     let bypath: BTreeMap<_, _> = records
         .active
         .iter()
@@ -98,7 +96,8 @@ pub(crate) fn graph(records: &Records, id: &str) -> Result<(Vec<Candidate>, Vec<
         let consumer = d.id.as_deref().unwrap();
         let mut refs = BTreeMap::new();
         let text = format!("{}\n{}", serde_json::to_string(&d.metadata)?, d.body);
-        for raw in records::wiki_refs(&text) {
+        let browse = include_navigation || !crate::traceability::declares_scope(d);
+        for raw in records::wiki_refs(&text).into_iter().filter(|_| browse) {
             match records.resolve_path(raw) {
                 Ok(path) => {
                     if let Some(target) = bypath.get(path.as_str()) {
@@ -110,8 +109,21 @@ pub(crate) fn graph(records: &Records, id: &str) -> Result<(Vec<Candidate>, Vec<
                 }
             }
         }
-        for field in dependency_fields(&d.kind) {
-            let Some(value) = d.metadata.get(*field).filter(|v| !v.is_null()) else {
+        if d.kind == "testcase" {
+            match crate::traceability::case_scope(records, &d.metadata) {
+                Ok(scope) => {
+                    for (id, ac) in scope.criteria {
+                        refs.insert(id, format!("covers_ac: {ac}"));
+                    }
+                }
+                Err(e) => {
+                    unresolved.insert(format!("{consumer}: {e}"));
+                }
+            }
+        }
+        for relation in relations(&d.kind, View::InspectionAndEditPaths) {
+            let field = relation.field();
+            let Some(value) = d.metadata.get(field).filter(|v| !v.is_null()) else {
                 continue;
             };
             let Some(items) = value.as_array() else {
@@ -122,7 +134,7 @@ pub(crate) fn graph(records: &Records, id: &str) -> Result<(Vec<Candidate>, Vec<
                 let resolved = item
                     .as_str()
                     .context("Reference must be a string")
-                    .and_then(|raw| records.resolve_path(raw));
+                    .and_then(|raw| relation.path(records, d, raw));
                 match resolved {
                     Ok(path) if bypath.contains_key(path.as_str()) => {
                         refs.insert(
@@ -141,19 +153,7 @@ pub(crate) fn graph(records: &Records, id: &str) -> Result<(Vec<Candidate>, Vec<
             }
         }
         // Agent draft citations use exact paths, independently of Wiki links.
-        for path in d.metadata["evidence_paths"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter_map(Value::as_str)
-            .chain(
-                d.metadata["sources"]
-                    .as_array()
-                    .into_iter()
-                    .flatten()
-                    .filter_map(|s| s["resource"].as_str()),
-            )
-        {
+        for path in crate::traceability::recorded_paths(&d.metadata) {
             if let Some(target) = bypath.get(path) {
                 refs.insert(target.to_string(), format!("recorded source path {path}"));
             }
@@ -185,20 +185,15 @@ pub(crate) fn graph(records: &Records, id: &str) -> Result<(Vec<Candidate>, Vec<
                 }
             }
         }
-        if d.kind == "evidence" {
-            for (field, prefix, expected) in [
-                ("source_id", "", "source"),
-                ("repo_id", "REPO-", "repository"),
-            ] {
-                if let Some(value) = d.metadata.get(field) {
-                    let target = value.as_str().map(|s| format!("{prefix}{s}"));
-                    match target.and_then(|t| records.by_id(&t).ok()) {
-                        Some(t) if t.kind == expected => {
-                            refs.insert(t.id.clone().unwrap(), format!("evidence {field}"));
-                        }
-                        _ => {
-                            unresolved.insert(format!("{consumer}: unresolved {field}"));
-                        }
+        for relation in relations(&d.kind, View::Provenance) {
+            let field = relation.field();
+            if d.metadata.get(field).is_some() {
+                match provenance(records, d, relation) {
+                    Ok(t) => {
+                        refs.insert(t.id.clone().unwrap(), format!("evidence {field}"));
+                    }
+                    _ => {
+                        unresolved.insert(format!("{consumer}: unresolved {field}"));
                     }
                 }
             }
@@ -215,6 +210,9 @@ pub(crate) fn graph(records: &Records, id: &str) -> Result<(Vec<Candidate>, Vec<
     while let Some(from) = queue.pop_front() {
         if let Some(edges) = reverse.get(&from) {
             for (to, basis) in edges {
+                if crate::traceability::skip_impact(records, id, &from, to) {
+                    continue;
+                }
                 if !chains.contains_key(to) {
                     let mut chain = chains[&from].clone();
                     chain.push(Edge {
@@ -245,13 +243,16 @@ pub(crate) fn graph(records: &Records, id: &str) -> Result<(Vec<Candidate>, Vec<
 }
 
 pub fn load(w: &Workspace, request: &Request) -> Result<Snapshot> {
-    records::identifier(&request.id)?;
+    records::lookup_id(&request.id)?;
     from_records(&Records::load(w)?, request)
 }
 
 pub(crate) fn from_records(records: &Records, request: &Request) -> Result<Snapshot> {
     let w = &records.workspace;
     let d = records.by_id(&request.id)?;
+    if d.kind == "repository" {
+        records::repository_key(d)?;
+    }
     let (candidates, mut unresolved) = graph(records, &request.id)?;
     let mut baselines = vec![];
     let directory = w.path("00_Governance/Baselines")?;
@@ -261,7 +262,7 @@ pub(crate) fn from_records(records: &Records, request: &Request) -> Result<Snaps
             let Some(id) = entry.file_name().to_str().map(String::from) else {
                 continue;
             };
-            if records::identifier(&id).is_err() {
+            if records::lookup_id(&id).is_err() {
                 continue;
             }
             match w.path(&format!("00_Governance/Baselines/{id}/manifest.json")) {
@@ -374,11 +375,7 @@ fn source(records: &Records, d: &Document) -> Result<Comparison> {
         old["revision"] == d.metadata["revision"] && old["dirty"] == d.metadata["dirty"],
         "Evidence revision does not match pinned snapshot"
     );
-    let repo = records.by_id(&format!("REPO-{repo_id}"))?;
-    ensure!(
-        repo.kind == "repository",
-        "Evidence repository registration has the wrong type"
-    );
+    let repo = records.repository(&repo_id)?;
     let new_id = string(&repo.metadata, "latest_snapshot")?;
     let new = if old_id == new_id {
         old.clone()

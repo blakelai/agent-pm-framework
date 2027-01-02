@@ -85,7 +85,7 @@ fn search(w: &Workspace, entries: &[Entry], query: &str, usage: &Use) -> Vec<Ite
     let snapshot = match usage {
         Use::Snapshot(Some(repo)) => {
             let prefix = crate::records::Records::load(w).ok().and_then(|records| {
-                let doc = records.by_id(&format!("REPO-{repo}")).ok()?;
+                let doc = records.repository(repo).ok()?;
                 let snapshot = doc.metadata["latest_snapshot"].as_str()?;
                 Some(crate::sources::captured_path(snapshot, ""))
             });

@@ -119,6 +119,8 @@ impl Phase {
                     .is_none_or(|saved| *saved == targets.paths),
             "Published scope changed"
         );
+        // Preserve anchored identities here. The adoption check compares
+        // each path with the live owner and can name a moved original.
         Ok(targets.paths)
     }
 }

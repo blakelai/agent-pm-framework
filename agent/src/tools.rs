@@ -36,22 +36,23 @@ fn draft_path() -> Value {
     });
     json!({"type":"string","description":contract.to_string()})
 }
-fn clarification_spec() -> ToolSpec {
+pub(crate) fn clarification_spec() -> ToolSpec {
     let fields = json!({
         "existing_question":{"type":"string","description":tool_text!(clarification.existing_question)},
         "decision_timing":{"type":"string","enum":["current","later_gate"],"description":tool_text!(clarification.decision_timing)},
         "request_quote":{"type":"string","description":tool_text!(clarification.request_quote)},
         "decision_impact":crate::clarification::impact_schema(),
-        "question":{"type":"string","minLength":1},
+        "question":{"type":"string","description":tool_text!(clarification.question),"minLength":1},
         "suggestion":{"type":"string","description":tool_text!(clarification.suggestion)},
         "body":{"type":"string","description":tool_text!(clarification.body)},
         "blocking_scope":{"type":"string","enum":["project","records"],"description":tool_text!(clarification.blocking_scope)},
         "draft_context":{"type":"array","minItems":1,"uniqueItems":true,"items":{"type":"string"},"description":tool_text!(clarification.draft_context)},
-        "affected_ids":{"type":"array","items":{"type":"string"},"uniqueItems":true},
+        "affected_ids":{"type":"array","description":tool_text!(clarification.affected_ids),"items":{"type":"string"},"uniqueItems":true},
         "affected_paths":{"type":"array","description":tool_text!(clarification.affected_paths),"items":{"type":"string"},"uniqueItems":true}
     });
     let mut properties = fields.clone();
-    properties["related"] = json!({"type":"array","description":tool_text!(clarification.related),"items":{"type":"object","properties":fields,"required":["question","body"],"additionalProperties":false}});
+    properties["related"] = json!({
+        "type":"array","description":tool_text!(clarification.related),"items":{"type":"object","properties":fields,"required":["question","body"],"additionalProperties":false}});
     spec(
         "ask_clarification",
         tool_text!(clarification.ask_clarification),
@@ -70,23 +71,46 @@ pub fn specs() -> Vec<ToolSpec> {
             "query_context",
             tool_text!(author.query_context),
             json!({
-                "query":{"type":"string","minLength":1}, "context":{"type":"string"}, "repo":{"type":"string"},
-                "include_code":{"type":"boolean"}, "offset":{"type":"integer","minimum":0},
-                "expect_sha256":{"type":"string","pattern":"^[0-9a-fA-F]{64}$"},
-                "start_line":{"type":"integer","minimum":1}, "start_column":{"type":"integer","minimum":1}
+                "query":{"type":"string","description":tool_text!(author.query),"minLength":1},
+                "context":{"type":"string","description":tool_text!(author.context)},
+                "repo":{"type":"string","description":tool_text!(author.repo)},
+                "include_code":{"type":"boolean","description":tool_text!(author.include_code)},
+                "offset":{"type":"integer","description":tool_text!(author.offset),"minimum":0},
+                "expect_sha256":{"type":"string","description":tool_text!(author.expect_sha256),"pattern":"^[0-9a-fA-F]{64}$"},
+                "start_line":{"type":"integer","description":tool_text!(author.start_line),"minimum":1},
+                "start_column":{"type":"integer","description":tool_text!(author.start_column),"minimum":1}
             }),
             &["query"],
         ),
         spec(
             "system_context",
             tool_text!(author.system_context),
-            json!({"query":{"type":"string"},"context":{"type":"string"},"repo":{"type":"string"},"offset":{"type":"integer","minimum":0}}),
+            json!({
+                "query":{"type":"string","description":tool_text!(author.literal)},
+                "context":{"type":"string","description":tool_text!(author.context)},
+                "repo":{"type":"string","description":tool_text!(author.repo)},
+                "offset":{"type":"integer","description":tool_text!(author.offset),"minimum":0}
+            }),
             &["query"],
         ),
         spec(
             "delegate_research",
             tool_text!(author.delegate_research),
-            json!({"id":{"type":"string"},"query":{"type":"string"},"objective":{"type":"string"},"gap":{"type":"string"},"steps":{"type":"array","minItems":1,"items":{"type":"string"}},"repo_id":{"type":"string"},"snapshot_id":{"type":"string"},"files":{"type":"array","minItems":1,"maxItems":8,"uniqueItems":true,"items":{"type":"string"}},"line_ranges":{"type":"object","additionalProperties":{"type":"object","properties":{"start":{"type":"integer","minimum":1},"end":{"type":"integer","minimum":1}},"required":["start","end"],"additionalProperties":false}},"contexts":{"type":"array","items":{"type":"string"}}}),
+            json!({
+                "id":{"type":"string","description":tool_text!(author.id)},
+                "query":{"type":"string","description":tool_text!(author.research_query)},
+                "objective":{"type":"string","description":tool_text!(author.objective)},
+                "gap":{"type":"string","description":tool_text!(author.gap)},
+                "steps":{"type":"array","description":tool_text!(author.steps),"minItems":1,"items":{"type":"string"}},
+                "repo_id":{"type":"string","description":tool_text!(author.repo_id)},
+                "snapshot_id":{"type":"string","description":tool_text!(author.snapshot_id)},
+                "files":{"type":"array","description":tool_text!(author.files),"minItems":1,"maxItems":8,"uniqueItems":true,"items":{"type":"string"}},
+                "line_ranges":{"type":"object","description":tool_text!(author.line_ranges),"additionalProperties":{"type":"object","properties":{
+                    "start":{"type":"integer","minimum":1},
+                    "end":{"type":"integer","minimum":1}
+                },"required":["start","end"],"additionalProperties":false}},
+                "contexts":{"type":"array","description":tool_text!(author.contexts),"items":{"type":"string"}}
+            }),
             &[
                 "id",
                 "query",
@@ -101,13 +125,24 @@ pub fn specs() -> Vec<ToolSpec> {
         spec(
             "list_consolidation_candidates",
             tool_text!(author.list_consolidation_candidates),
-            json!({"context":{"type":"string"},"offset":{"type":"integer","minimum":0},"limit":{"type":"integer","minimum":1,"maximum":100}}),
+            json!({
+                "context":{"type":"string","description":tool_text!(author.context)},
+                "offset":{"type":"integer","description":tool_text!(author.offset),"minimum":0},
+                "limit":{"type":"integer","description":tool_text!(author.limit),"minimum":1,"maximum":100}
+            }),
             &[],
         ),
         spec(
             "query_documents_v2",
             tool_text!(author.query_documents_v2),
-            json!({"query":{"type":"string"},"scope":{"type":"string","enum":["current","history","runs"]},"context":{"type":"string"},"type":{"type":"string"},"offset":{"type":"integer","minimum":0},"limit":{"type":"integer","minimum":1,"maximum":100}}),
+            json!({
+                "query":{"type":"string","description":tool_text!(author.literal)},
+                "scope":{"type":"string","description":tool_text!(author.scope),"enum":["current","history","runs"]},
+                "context":{"type":"string","description":tool_text!(author.context)},
+                "type":{"type":"string","description":tool_text!(author.document_type)},
+                "offset":{"type":"integer","description":tool_text!(author.offset),"minimum":0},
+                "limit":{"type":"integer","description":tool_text!(author.limit),"minimum":1,"maximum":100}
+            }),
             &[],
         ),
         spec(
@@ -119,18 +154,18 @@ pub fn specs() -> Vec<ToolSpec> {
         spec(
             "search_documents",
             tool_text!(author.search_documents),
-            json!({"query":{"type":"string"}}),
+            json!({"query":{"type":"string","description":tool_text!(author.literal)}}),
             &["query"],
         ),
         spec(
             "list_source_files",
             tool_text!(author.list_source_files),
             json!({
-                "source_id":{"type":["string","null"]},
-                "snapshot_id":{"type":["string","null"]},
+                "source_id":{"type":["string","null"],"description":tool_text!(author.source_id)},
+                "snapshot_id":{"type":["string","null"],"description":tool_text!(author.source_snapshot)},
                 "prefix":{"type":"string","description":tool_text!(author.list_source_files_prefix)},
-                "offset":{"type":"integer","minimum":0,"maximum":100000},
-                "limit":{"type":"integer","minimum":1,"maximum":100}
+                "offset":{"type":"integer","description":tool_text!(author.offset),"minimum":0,"maximum":100000},
+                "limit":{"type":"integer","description":tool_text!(author.limit),"minimum":1,"maximum":100}
             }),
             &[],
         ),
@@ -141,7 +176,7 @@ pub fn specs() -> Vec<ToolSpec> {
                 templates = templates
             ),
             json!({
-                "path":{"type":"string"},
+                "path":{"type":"string","description":tool_text!(read_document.path)},
                 "expected_sha256":{"type":"string","pattern":SHA256_PATTERN,"description":tool_text!(read_document.expected_sha256)},
                 "section":{"type":"string","minLength":1,"description":format!(tool_text!(fmt read_document.section), SECTION_GUIDES.join(", "))}
             }),
@@ -155,7 +190,11 @@ pub fn specs() -> Vec<ToolSpec> {
                 "preview":{"type":"boolean","description":tool_text!(write_draft.preview)},
                 "content":{"type":"string","description":tool_text!(write_draft.content)},
                 "expected_hash":{"type":["string","null"],"pattern":SHA256_PATTERN,"description":tool_text!(write_draft.expected_hash)},
-                "citations":{"type":"array","description":tool_text!(write_draft.citations),"minItems":1,"items":{"type":"object","properties":{"source_ref":{"type":"string","pattern":"^R[0-9a-f]{16}$"},"path":{"type":"string"},"sha256":{"type":"string","pattern":SHA256_PATTERN,"description":tool_text!(write_draft.citation_sha256)}},"anyOf":[{"required":["source_ref"],"maxProperties":1},{"required":["path","sha256"],"maxProperties":2}],"additionalProperties":false}}
+                "citations":{"type":"array","description":tool_text!(write_draft.citations),"minItems":1,"items":{"type":"object","properties":{
+                    "source_ref":{"type":"string","description":tool_text!(write_draft.source_ref),"pattern":"^R[0-9a-f]{16}$"},
+                    "path":{"type":"string","description":tool_text!(write_draft.citation_path)},
+                    "sha256":{"type":"string","pattern":SHA256_PATTERN,"description":tool_text!(write_draft.citation_sha256)}
+                },"anyOf":[{"required":["source_ref"],"maxProperties":1},{"required":["path","sha256"],"maxProperties":2}],"additionalProperties":false}}
             }),
             &["path", "content", "expected_hash", "citations"],
         ),

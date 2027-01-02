@@ -12,7 +12,7 @@ generated: {"by": "agent:codex", "at": "2026-12-05T12:49:10+08:00"}
 Match the requested outcome before loading a workflow.
 
 - **Lookup or named PM command:** open [pm-agent-tools](.agents/skills/pm-agent-tools/SKILL.md). For a restricted source, take its pinned-read route before searching anything else.
-- **Project deliverable:** choose one row in the [Skills index](90_Agent/Skills-Index.md). For work across stages, open [pm-workflow](.agents/skills/pm-workflow/SKILL.md). Read the selected Skill and its Playbook explicitly if the host does not load them.
+- **Project deliverable:** choose one row in the [Skills index](90_Agent/Skills-Index.md). For work across deliverables, open [pm-workflow](.agents/skills/pm-workflow/SKILL.md). Read the selected Skill and its Playbook explicitly if the host does not load them.
 - **Ordinary copyedit or repository maintenance:** edit the requested text or implementation directly. Use repository tests or disposable Vault fixtures for framework changes. Standalone lookups and maintenance need no project Run. Edits to project records still use the authoring checks below.
 
 ## Project authoring

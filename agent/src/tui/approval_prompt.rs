@@ -31,16 +31,19 @@ const DRAFT_OPTIONS: [(Decision, &str); 2] = [
 ];
 #[derive(Debug, PartialEq)]
 pub struct Selection {
+    pub interaction_id: Option<String>,
     pub session_id: String,
     pub call: Call,
     pub decision: Decision,
     pub preview_id: Option<String>,
 }
 pub(super) struct Prompt {
+    pub interaction_id: Option<String>,
     pub session_id: String,
     pub call: Call,
     pub preview_id: Option<String>,
     pub area: Rect,
+    pub once_only: bool,
     selected: usize,
     offset: usize,
     choices: Rect,
@@ -48,10 +51,12 @@ pub(super) struct Prompt {
 impl Prompt {
     pub fn new(session_id: String, call: Call, preview_id: Option<String>) -> Self {
         Self {
+            interaction_id: None,
             session_id,
             call,
             preview_id,
             area: Rect::default(),
+            once_only: false,
             selected: 0,
             offset: 0,
             choices: Rect::default(),
@@ -60,6 +65,8 @@ impl Prompt {
     fn options(&self) -> &'static [(Decision, &'static str)] {
         if self.preview_id.is_some() {
             &DRAFT_OPTIONS
+        } else if self.once_only {
+            &[OPTIONS[0], OPTIONS[3]]
         } else {
             &OPTIONS
         }
@@ -135,7 +142,9 @@ impl Prompt {
             );
         }
         let args: Value = serde_json::from_str(&self.call.arguments).unwrap_or_default();
-        let content = if self.call.name == "pm" {
+        let content = if self.once_only {
+            args.to_string()
+        } else if self.call.name == "pm" {
             let args = args["args"]
                 .as_array()
                 .into_iter()
@@ -167,6 +176,9 @@ impl Prompt {
                 2,
             ),
         ] {
+            if self.once_only && prefix == msg!(approval_prompt.future_use) {
+                continue;
+            }
             let clean = transcript::one_line(&text.replace('\n', " · "), 2000);
             let mut lines = markdown::wrap(vec![Line::raw(format!("{prefix}: {clean}"))], width);
             if lines.len() > limit {

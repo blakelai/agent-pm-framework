@@ -130,13 +130,13 @@ fn load(workspace: &Workspace, name: &str) -> Result<Skill> {
             path.ends_with(".md") || path.ends_with(".txt"),
             "Instruction references must be Markdown or text"
         );
+        ensure!(
+            (path.starts_with(".agents/skills/")
+                && !path.to_ascii_lowercase().ends_with("/skill.md"))
+                || path.starts_with("90_Agent/Playbooks/"),
+            "Invalid reference {path}. Use requires for Skills and keep method references under .agents/skills or 90_Agent/Playbooks"
+        );
         references.push(path);
-    }
-    // The native stage contract applies even when reached through requires.
-    for &(_, skill, method) in crate::runtime::STAGES {
-        if skill == name && !method.is_empty() {
-            references.push(format!("90_Agent/Playbooks/{method}.md"));
-        }
     }
     Ok(Skill {
         name: name.into(),
@@ -293,14 +293,34 @@ impl Catalog {
     }
     /// Discovery for the UI validates the entire catalog. Chat reads only active references.
     pub(crate) fn activate(workspace: &Workspace, names: &[String]) -> Result<Guidance> {
+        Self::render(
+            workspace,
+            names,
+            include_str!("../resources/prompts/author/catalog.md"),
+        )
+    }
+
+    pub(crate) fn chat(workspace: &Workspace, names: &[String]) -> Result<Guidance> {
+        Self::render(
+            workspace,
+            names,
+            include_str!("../resources/prompts/author/chat-catalog.md"),
+        )
+    }
+
+    fn render(workspace: &Workspace, names: &[String], intro: &str) -> Result<Guidance> {
         let catalog = Self::scan(workspace, false)?;
         let selected = catalog.resolve(names)?;
+        ensure!(
+            selected.len() <= 32,
+            "Too many active methods and dependencies"
+        );
         let mut seen = crate::runtime::REQUIRED_GOVERNANCE
             .iter()
             .copied()
             .map(String::from)
             .collect::<BTreeSet<_>>();
-        let mut index = String::from(include_str!("../resources/prompts/author/catalog.md"));
+        let mut index = String::from(intro);
         for (name, skill) in &catalog.skills {
             if !catalog.errors.contains_key(name) {
                 let description = skill.description.chars().take(512).collect::<String>();
@@ -317,7 +337,11 @@ impl Catalog {
         ));
         let stamps = selected
             .into_iter()
-            .map(|skill| skill.render(workspace, &mut seen, &mut prompt))
+            .map(|skill| {
+                let stamp = skill.render(workspace, &mut seen, &mut prompt)?;
+                ensure!(prompt.len() <= 120_000, "Active methods exceed 120 KB");
+                Ok(stamp)
+            })
             .collect::<Result<_>>()?;
         Ok(Guidance {
             catalog: index,

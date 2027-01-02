@@ -86,18 +86,7 @@ fn inbox_bytes(_: &Workspace, _: &str) -> Result<Vec<u8>> {
 
 fn imported_version(w: &Workspace, d: &Document, sha: &str) -> Result<Version> {
     let id = format!("SRC-{}", &sha[..16]);
-    ensure!(
-        d.kind == "source"
-            && d.id.as_deref() == Some(&id)
-            && d.path == format!("01_Sources/Notes/{id}.md")
-            && d.metadata["sha256"] == sha,
-        "Unexpected source identity"
-    );
-    let asset = string(&d.metadata, "asset")?;
-    ensure!(
-        asset.starts_with("01_Sources/Assets/") && hash(&bytes(&w.path(&asset)?, LIMIT)?) == sha,
-        "Archived source differs from Inbox bytes"
-    );
+    super::verify_source(w, d, sha)?;
     let extracted = bytes(
         &w.path(&format!("01_Sources/Extracted/{id}.md"))?,
         200_000_000,
@@ -136,6 +125,7 @@ fn process(w: &Workspace, catalog: &Catalog, path: &str, wrote: &mut bool) -> Re
     let canonical = format!("01_Sources/Notes/SRC-{}.md", &sha[..16]);
     let reused = prior.is_none() && w.path(&canonical)?.try_exists()?;
     let source = if prior.is_some() {
+        w.check_document_id(&format!("SRC-{}", &sha[..16]), Some(&canonical))?;
         canonical
     } else {
         ingest_asset(

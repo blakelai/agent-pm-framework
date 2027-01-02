@@ -8,6 +8,7 @@ use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 use crate::locale::Catalog;
+pub(crate) mod estimates;
 
 const REPORT: &str = "06_Delivery/Plan-Report.md";
 #[derive(Debug)]
@@ -100,10 +101,16 @@ pub struct Forecast {
 }
 
 pub(crate) fn table(body: &str, columns: &[&str]) -> Result<Vec<Vec<String>>> {
+    Ok(indexed_table(body, columns)?
+        .into_iter()
+        .map(|(_, row)| row)
+        .collect())
+}
+fn indexed_table(body: &str, columns: &[&str]) -> Result<Vec<(usize, Vec<String>)>> {
     let mut header: Option<Vec<String>> = None;
     let mut current = vec![];
     let mut matches = vec![];
-    for line in body.lines().chain(std::iter::once("")) {
+    for (i, line) in body.lines().chain(std::iter::once("")).enumerate() {
         let line = line.trim();
         if !line.starts_with('|') {
             if header.as_ref().is_some_and(|h| h == columns) {
@@ -129,7 +136,7 @@ pub(crate) fn table(body: &str, columns: &[&str]) -> Result<Vec<Vec<String>>> {
                 cells.len() == h.len(),
                 "Table row has a different number of columns than its header"
             );
-            current.push(cells);
+            current.push((i + 1, cells));
         } else {
             header = Some(cells);
         }
@@ -209,6 +216,41 @@ fn estimate_heading(title: &str) -> bool {
     )
 }
 
+/// External estimates use the PM person-day table with one additional
+/// scope column. A matching data row in an unrelated table is not effort.
+pub(crate) fn scoped_estimate_rows(body: &str) -> BTreeSet<usize> {
+    use pulldown_cmark::{Event, Tag};
+    let prose = crate::markdown::Prose::new(body);
+    let mut rows = BTreeSet::new();
+    let mut scoped = false;
+    for (event, span) in prose.parser().into_offset_iter() {
+        match event {
+            Event::Start(Tag::Table(_)) => {
+                scoped = prose.source_range(span).is_some_and(|range| {
+                    let header = body[range].lines().next().unwrap_or_default();
+                    let cells = header
+                        .trim()
+                        .trim_matches('|')
+                        .split('|')
+                        .map(str::trim)
+                        .collect::<Vec<_>>();
+                    matches!(
+                        cells.as_slice(),
+                        ["Scope" | "範圍", "Role" | "角色", "O", "M", "P"]
+                    )
+                });
+            }
+            Event::Start(Tag::TableRow) if scoped => {
+                if let Some(range) = prose.source_range(span) {
+                    rows.insert(range.start);
+                }
+            }
+            _ => {}
+        }
+    }
+    rows
+}
+
 // Share the exact Markdown range with the editor. Never search data rows,
 // fenced examples or comments for a header. Legacy unsectioned PBIs may
 // identify an estimate by the exact column signature alone.
@@ -248,12 +290,29 @@ pub(crate) fn estimate_range(
             .map(str::trim)
             .collect::<Vec<_>>();
         if cells.len() == 4 && matches!(cells[0], "Role" | "角色") && cells[1..] == columns[1..] {
-            ensure!(
-                first.starts_with('|') && raw.lines().all(|l| l.trim_start().starts_with('|')),
-                "Use leading pipes on estimate rows"
-            );
+            // GFM may absorb following prose as a one-cell row. End the
+            // editable span there, but never discard a malformed data row.
+            let mut end = range.start;
+            let mut prose = false;
+            for (i, line) in raw.split_inclusive('\n').enumerate() {
+                if !line.trim_start().starts_with('|') {
+                    ensure!(
+                        i >= 3 && !line.contains('|'),
+                        "Estimate line {}: use leading pipes on estimate rows and separate prose containing pipes with a blank line",
+                        i + 1
+                    );
+                    prose = true;
+                } else {
+                    ensure!(
+                        !prose,
+                        "Estimate line {}: keep all rows together before explanatory text",
+                        i + 1
+                    );
+                    end += line.len();
+                }
+            }
             ensure!(found.is_none(), "Duplicate estimate tables");
-            found = Some(range);
+            found = Some(range.start..end);
         } else {
             let attempted = columns[1..].iter().filter(|v| cells.contains(v)).count() >= 2;
             let unknown = in_block
@@ -302,6 +361,17 @@ pub(crate) fn effort(body: &str, remaining: bool) -> Result<BTreeMap<String, f64
         )
     })
 }
+pub(crate) fn validate_estimates(body: &str) -> Result<()> {
+    for remaining in [false, true] {
+        if let Err(error) = effort(body, remaining)
+            && !error.is::<MissingEstimate>()
+        {
+            return Err(error);
+        }
+    }
+    Ok(())
+}
+
 fn parse_effort(body: &str, headers: &[&str]) -> Result<BTreeMap<String, f64>> {
     let range = estimate_range(body, headers)?.context(MissingEstimate)?;
     let rows = estimate_rows(&body[range], headers)?;
@@ -309,15 +379,27 @@ fn parse_effort(body: &str, headers: &[&str]) -> Result<BTreeMap<String, f64>> {
         return Err(MissingEstimate.into());
     }
     let mut result = BTreeMap::new();
-    for row in rows {
+    for (index, row) in rows.into_iter().enumerate() {
+        let line = index + 3;
         let role = &row[0];
         ensure!(
             !role.is_empty() && !result.contains_key(role),
-            "Missing or duplicate estimate role"
+            "Missing or duplicate estimate role at table line {line}"
         );
-        let (o, m, p) = (number(&row[1])?, number(&row[2])?, number(&row[3])?);
-        ensure!(0. <= o && o <= m && m <= p, "Require 0 <= O <= M <= P");
-        result.insert(role.clone(), finite((o + 4. * m + p) / 6.)?);
+        let cell = |i: usize| {
+            number(&row[i]).with_context(|| {
+                format!(
+                    "Estimate line {line}, {role}, {}: supply a finite number",
+                    headers[i]
+                )
+            })
+        };
+        let (o, m, p) = (cell(1)?, cell(2)?, cell(3)?);
+        ensure!(
+            0. <= o && o <= m && m <= p,
+            "Require 0 <= O <= M <= P at table line {line} for {role}"
+        );
+        result.insert(role.clone(), pert(o, m, p)?);
     }
     ensure!(!result.is_empty(), "Empty estimate");
     Ok(result)
@@ -434,6 +516,7 @@ const INPUTS: [&str; 4] = [
 pub(crate) struct PinnedInputs {
     pub pins: BTreeMap<String, String>,
     pub items: Vec<Document>,
+    discussions: Vec<Document>,
     decisions: Decisions,
     notes: BTreeMap<&'static str, String>,
     catalog: Catalog,
@@ -481,6 +564,11 @@ impl PinnedInputs {
                 hash(&serde_json::to_vec(decision)?),
             );
         }
+        let discussions = docs
+            .iter()
+            .filter(|d| managed(d) && d.metadata.get("calculations").is_some())
+            .cloned()
+            .collect();
         let items: Vec<_> = docs
             .into_iter()
             .filter(|d| managed(d) && d.kind == "pbi")
@@ -490,6 +578,7 @@ impl PinnedInputs {
             Self {
                 pins,
                 decisions,
+                discussions,
                 items,
                 notes,
                 catalog,
@@ -537,16 +626,120 @@ impl PinnedInputs {
     }
 }
 
-fn calculate_from(
-    t: &Catalog,
-    read_input: impl Fn(&str) -> Result<(Value, String)>,
-    documents: impl FnOnce() -> Result<Vec<Document>>,
-    decisions: &Decisions,
-    moves: &BTreeMap<String, Option<i64>>,
-) -> Result<Forecast> {
-    let (_, body) = read_input("06_Delivery/Iterations.md")?;
+type Capacities = BTreeMap<(i64, String), Capacity>;
+struct Input {
+    line: usize,
+    sprint: i64,
+    role: String,
+    operands: Value,
+}
+fn allocations(
+    body: &str,
+    project: &str,
+    calendar: Option<(&BTreeMap<i64, Period>, NaiveDate)>,
+) -> Result<(Capacities, Vec<Input>)> {
+    let mut lines = Vec::new();
+    let mut caps: BTreeMap<(i64, String), Capacity> = BTreeMap::new();
+    let mut allocation: BTreeMap<(String, i64), f64> = BTreeMap::new();
+    let mut calendars = BTreeMap::new();
+    let mut keys = BTreeSet::new();
+    for (line, row) in indexed_table(
+        body,
+        &[
+            "Person", "Role", "Sprint", "Project", "FTE", "Workdays", "Absence", "Focus", "Reserve",
+        ],
+    )? {
+        let sprint: i64 = row[2].parse().context("Sprint must be an integer")?;
+        let person = &row[0];
+        let role = &row[1];
+        let key = (person.clone(), sprint, row[3].clone(), role.clone());
+        ensure!(
+            !person.is_empty()
+                && !role.is_empty()
+                && !row[3].is_empty()
+                && keys.insert(key)
+                && calendar.is_none_or(|(periods, _)| periods.contains_key(&sprint)),
+            "Invalid or duplicate person allocation"
+        );
+        let (fte, days, absence, focus, reserve) = (
+            number(&row[4])?,
+            number(&row[5])?,
+            number(&row[6])?,
+            number(&row[7])?,
+            number(&row[8])?,
+        );
+        let available = available_days(fte, days, absence, focus, reserve)?;
+        let active = if let Some((periods, as_of)) = calendar {
+            let period = &periods[&sprint];
+            let window = ((period.end - period.start.max(as_of)).num_days() + 1).max(0);
+            ensure!(
+                days <= window as f64,
+                "Remaining workdays exceed remaining calendar days"
+            );
+            period.end >= as_of
+        } else {
+            true
+        };
+        let key = (person.clone(), sprint);
+        let allocated = allocation.entry(key.clone()).or_default();
+        *allocated += fte;
+        ensure!(
+            *allocated <= 1. + 1e-9,
+            "Person overallocated across roles/projects: {person}, Sprint {sprint}"
+        );
+        if let Some(previous) = calendars.insert(key, days) {
+            ensure!(
+                previous == days,
+                "Conflicting remaining workdays for same person/Sprint"
+            );
+        }
+        if row[3] != project {
+            continue;
+        }
+        let cap = caps
+            .entry((sprint, role.clone()))
+            .or_insert_with(|| Capacity {
+                sprint,
+                role: role.clone(),
+                ..Default::default()
+            });
+        if active {
+            lines.push(Input{line, sprint, role:role.clone(),operands:json!({"fte":fte,"workdays":days,"absence":absence,"focus":focus,"reserve":reserve,"days":available})});
+            cap.capacity = finite(cap.capacity + available)?;
+        }
+    }
+    if caps.is_empty() {
+        return Err(Incomplete("No allocations for current project").into());
+    }
+    Ok((caps, lines))
+}
+
+/// Nominal allocation arithmetic for discussion. Without the iteration calendar
+/// this has no scheduling, remaining-effort or delivery semantics.
+pub(crate) fn nominal(people: &str, project: &str) -> Result<(Vec<usize>, Value)> {
+    let (_, body) = parse_note(people)?;
+    let (caps, inputs) = allocations(&body, project, None)?;
+    let mut lines = inputs.into_iter().map(|v| v.line).collect::<Vec<_>>();
+    let offset = people.lines().count() - body.lines().count();
+    for line in &mut lines {
+        *line += offset;
+    }
+    let mut totals = BTreeMap::<String, f64>::new();
+    let mut rows = Vec::new();
+    for ((sprint, role), cap) in caps {
+        let total = totals.entry(role.clone()).or_default();
+        *total = finite(*total + cap.capacity)?;
+        rows.push(json!({"sprint":sprint,"role":role,"person_days":cap.capacity}));
+    }
+    Ok((
+        lines,
+        json!({"project":project,"by_period":rows,"total_person_days":totals}),
+    ))
+}
+
+fn calendar(body: &str) -> Result<BTreeMap<i64, Period>> {
     let mut periods = BTreeMap::new();
-    for row in table(&body, &["Sprint", "Start", "End", "Goal"])? {
+    for row in table(body, &["Sprint", "Start", "End", "Goal"])? {
         let sprint: i64 = row[0].parse().context("Sprint must be an integer")?;
         let period = Period {
             sprint,
@@ -572,6 +765,48 @@ fn calculate_from(
         ordered.windows(2).all(|p| p[1].start > p[0].end),
         "Duplicate, inverted or overlapping iterations"
     );
+    Ok(periods)
+}
+
+pub(crate) fn scenario(
+    people: &str,
+    project: &str,
+    iterations: &str,
+    settings: &str,
+) -> Result<Value> {
+    let calendar_body = parse_note(iterations)?.1;
+    let periods = calendar(&calendar_body)?;
+    let calendar_offset = iterations.lines().count() - calendar_body.lines().count();
+    let mut period_lines = BTreeMap::new();
+    for (n, row) in indexed_table(&calendar_body, &["Sprint", "Start", "End", "Goal"])? {
+        period_lines.insert(row[0].parse::<i64>()?, calendar_offset + n);
+    }
+    let as_of = optional_date(&parse_note(settings)?.0, "as_of")?
+        .context("Set Planning.as_of before calculating")?;
+    let (_, body) = parse_note(people)?;
+    let (caps, lines) = allocations(&body, project, Some((&periods, as_of)))?;
+    let offset = people.lines().count() - body.lines().count();
+    let rows=caps.into_iter().filter(|((s,_),_)|periods[s].end>=as_of).map(|((s,role),c)|{
+        let operands=lines.iter().filter(|r|r.sprint==s && r.role==role).map(|r|{let mut v=r.operands.clone();v["line"]=json!(r.line+offset);v}).collect::<Vec<_>>();
+        json!({"period":s,"role":role,"as_of":as_of,"calendar_line":period_lines[&s],"start":periods[&s].start,"end":periods[&s].end,"person_days":c.capacity,"operands":operands})
+    }).collect::<Vec<_>>();
+    Ok(json!(rows))
+}
+
+pub(crate) fn pert(o: f64, m: f64, p: f64) -> Result<f64> {
+    ensure!(0. <= o && o <= m && m <= p, "Expected 0 <= O <= M <= P");
+    finite((o + 4. * m + p) / 6.)
+}
+
+fn calculate_from(
+    t: &Catalog,
+    read_input: impl Fn(&str) -> Result<(Value, String)>,
+    documents: impl FnOnce() -> Result<Vec<Document>>,
+    decisions: &Decisions,
+    moves: &BTreeMap<String, Option<i64>>,
+) -> Result<Forecast> {
+    let (_, body) = read_input("06_Delivery/Iterations.md")?;
+    let periods = calendar(&body)?;
     let (config, _) = read_input("06_Delivery/Planning.md")?;
     let as_of = optional_date(&config, "as_of")?.ok_or(Incomplete(
         "Planning is not configured: set as_of in 06_Delivery/Planning.md to YYYY-MM-DD",
@@ -581,72 +816,7 @@ fn calculate_from(
         .as_str()
         .context("Project needs a stable id")?;
     let (_, body) = read_input("06_Delivery/People.md")?;
-    let mut caps: BTreeMap<(i64, String), Capacity> = BTreeMap::new();
-    let mut allocation: BTreeMap<(String, i64), f64> = BTreeMap::new();
-    let mut calendars = BTreeMap::new();
-    let mut keys = BTreeSet::new();
-    for row in table(
-        &body,
-        &[
-            "Person", "Role", "Sprint", "Project", "FTE", "Workdays", "Absence", "Focus", "Reserve",
-        ],
-    )? {
-        let sprint: i64 = row[2].parse().context("Sprint must be an integer")?;
-        let person = &row[0];
-        let role = &row[1];
-        let key = (person.clone(), sprint, row[3].clone(), role.clone());
-        ensure!(
-            !person.is_empty()
-                && !role.is_empty()
-                && !row[3].is_empty()
-                && keys.insert(key)
-                && periods.contains_key(&sprint),
-            "Invalid or duplicate person allocation"
-        );
-        let (fte, days, absence, focus, reserve) = (
-            number(&row[4])?,
-            number(&row[5])?,
-            number(&row[6])?,
-            number(&row[7])?,
-            number(&row[8])?,
-        );
-        let available = available_days(fte, days, absence, focus, reserve)?;
-        let period = &periods[&sprint];
-        let window = ((period.end - period.start.max(as_of)).num_days() + 1).max(0);
-        ensure!(
-            days <= window as f64,
-            "Remaining workdays exceed remaining calendar days"
-        );
-        let key = (person.clone(), sprint);
-        let allocated = allocation.entry(key.clone()).or_default();
-        *allocated += fte;
-        ensure!(
-            *allocated <= 1. + 1e-9,
-            "Person overallocated across roles/projects: {person}, Sprint {sprint}"
-        );
-        if let Some(previous) = calendars.insert(key, days) {
-            ensure!(
-                previous == days,
-                "Conflicting remaining workdays for same person/Sprint"
-            );
-        }
-        if row[3] != project {
-            continue;
-        }
-        let cap = caps
-            .entry((sprint, role.clone()))
-            .or_insert_with(|| Capacity {
-                sprint,
-                role: role.clone(),
-                ..Default::default()
-            });
-        if period.end >= as_of {
-            cap.capacity = finite(cap.capacity + available)?;
-        }
-    }
-    if caps.is_empty() {
-        return Err(Incomplete("No allocations for current project").into());
-    }
+    let (mut caps, _) = allocations(&body, project, Some((&periods, as_of)))?;
     let docs: Vec<_> = documents()?
         .into_iter()
         .filter(|d| managed(d) && d.kind == "pbi" && d.id.is_some())
@@ -715,7 +885,7 @@ fn calculate_from(
             ensure!(periods.contains_key(&s), "Invalid Sprint: {id}");
         }
         let estimates = (|| -> Result<_> {
-            let initial = effort(&d.body, false)?;
+            let initial = estimates::initial(&d.metadata, &d.body)?;
             let remaining = if matches!(state, "in_progress" | "blocked") {
                 effort(&d.body, true)?
             } else {
@@ -1065,7 +1235,10 @@ fn run_at(workspace: &Workspace, now: chrono::DateTime<Utc>) -> Result<Value> {
     let generated_at = now.to_rfc3339_opts(SecondsFormat::Secs, true);
     let dest = workspace.path(REPORT)?;
     let previous = read_report(&dest)?;
-    let inputs = match PinnedInputs::capture(workspace) {
+    let inputs = match workspace
+        .check_document_id("REPORT-PLAN", Some(REPORT))
+        .and_then(|_| PinnedInputs::capture(workspace))
+    {
         Ok(p) => p,
         Err(error) => {
             // Locale problems are hard failures as before. Without a safe
@@ -1120,8 +1293,15 @@ fn run_at(workspace: &Workspace, now: chrono::DateTime<Utc>) -> Result<Value> {
         &inputs.pins,
         &content,
     )?;
+    // A comparison is a scenario, never a scheduled PBI or an input
+    // to the formal report. Resolve against the current claim store.
+    let discussions = inputs
+        .discussions
+        .iter()
+        .map(|d| crate::claims::scenario_summary(workspace, d))
+        .collect::<Vec<_>>();
     Ok(
-        json!({"generated_at":generated_at,"exit_code":if error.is_empty() {0} else {2}, "successful":error.is_empty(), "stdout":format!("{}\n",workspace.path(REPORT)?.display()), "stderr":error, "reports":[{"path":REPORT,"sha256":hash(content.as_bytes()),"content":content}], "forecast":forecast,"totals":totals,"engine":"rust"}),
+        json!({"discussion_scenarios":discussions,"generated_at":generated_at,"exit_code":if error.is_empty() {0} else {2}, "successful":error.is_empty(), "stdout":format!("{}\n",workspace.path(REPORT)?.display()), "stderr":error, "reports":[{"path":REPORT,"sha256":hash(content.as_bytes()),"content":content}], "forecast":forecast,"totals":totals,"engine":"rust"}),
     )
 }
 

@@ -50,11 +50,7 @@ pub const TABS: &[(&str, &str)] = &[
     ("🤖", msg!(view.agent_runs)),
 ];
 pub(super) fn help() -> String {
-    let commands = super::completion::SPECS
-        .iter()
-        .map(|s| s.usage())
-        .collect::<Vec<_>>()
-        .join(", ");
+    let commands = super::completion::ordinary_help();
     format!(msg!(fmt view.help_page), registered_commands = commands)
 }
 
@@ -97,6 +93,8 @@ pub enum Command {
     Recovery,
     CloseRecovery,
     RecoveryJob(super::recovery::Job),
+    ManageChat,
+    ChatAction(super::chat_actions::Action),
     None,
     Submit(String),
     DecisionDraft(Box<DraftChoice>),
@@ -175,6 +173,7 @@ pub enum Command {
 }
 #[derive(Clone)]
 enum Choice {
+    ChatAction(super::chat_actions::Action),
     Recovery,
     Materials,
     Inspect,
@@ -302,6 +301,7 @@ pub struct App {
     browse_link_press: Option<(Position, String, String)>,
     pub(super) form: Option<super::form::Form>,
     pub(super) answer_correction: Option<crate::clarification::correction::Review>,
+    pub(super) chat_editor: Option<super::chat_actions::Prompt>,
     pub(super) answer_form: Option<super::answer_form::AnswerForm>,
     pub docs: Snapshot,
     pub tab: usize,
@@ -379,6 +379,7 @@ impl App {
             browse_link_press: None,
             form: None,
             answer_correction: None,
+            chat_editor: None,
             answer_form: None,
             docs: docs.into(),
             tab: 0,
@@ -741,14 +742,17 @@ impl App {
             crate::runtime::Status::WaitingApproval | crate::runtime::Status::WaitingDraftReview
         ) {
             session.pending.first().map(|call| {
-                super::approval_prompt::Prompt::new(
+                let mut prompt = super::approval_prompt::Prompt::new(
                     session.id.clone(),
                     call.clone(),
                     session
                         .draft_preview
                         .as_ref()
                         .map(|preview| preview.id.clone()),
-                )
+                );
+                prompt.once_only = session.is_chat();
+                prompt.interaction_id = session.interaction().map(|i| i.id);
+                prompt
             })
         } else {
             None
@@ -779,6 +783,7 @@ impl App {
         let prompt = self.approval.take().unwrap();
         self.menu = None;
         Command::Approve(super::approval_prompt::Selection {
+            interaction_id: prompt.interaction_id,
             session_id: prompt.session_id,
             call: prompt.call,
             decision,
@@ -1055,11 +1060,19 @@ impl App {
                 }
                 Some(popup)
             } else if self.rewind_draft.is_none()
+                && self.session.as_ref().is_some_and(|s| !s.is_chat())
                 && completion::answer_argument(&self.input).is_some()
             {
                 completion::suggest_answer(&self.input, &self.answer_choices)
             } else if self.rewind_draft.is_none() {
                 completion::suggest(&self.input, &self.completions, self.active_turn.is_some())
+                    .map(|mut popup| {
+                        if self.session.as_ref().is_none_or(Session::is_chat) {
+                            popup.items.retain(|i| completion::visible(&i.value));
+                        }
+                        popup
+                    })
+                    .filter(|p| !p.items.is_empty() || p.skill)
             } else {
                 None
             }
@@ -1152,7 +1165,7 @@ impl App {
             self.usage_text(),
             self.session
                 .as_ref()
-                .map(|s| s.selected_skills.join(", "))
+                .map(|s| s.active_skill_names().join(", "))
                 .filter(|s| !s.is_empty())
                 .unwrap_or(msg!(view.stage_default).into()),
             self.status,
@@ -1160,6 +1173,22 @@ impl App {
                 .as_deref()
                 .unwrap_or(&self.refresh_status)
         );
+        if let Some(s) = self.session.as_ref().filter(|s| s.is_chat()) {
+            details.push_str(&format!("\nConversation {:?}\nAdvisory plan", s.status));
+            for step in s.advisory_plan() {
+                details.push_str(&format!(
+                    "\n- {}  {}",
+                    step["status"].as_str().unwrap_or_default(),
+                    step["description"].as_str().unwrap_or_default()
+                ));
+            }
+            if let Some(i) = s.interaction() {
+                details.push_str(&format!(
+                    "\nPending {:?} {} · operation {}",
+                    i.kind, i.id, i.operation_id
+                ));
+            }
+        }
         if let Some(checkpoint) = self
             .session
             .as_ref()
@@ -1227,6 +1256,14 @@ impl App {
         } else {
             self.follow = false;
         }
+    }
+    pub(super) fn chat_menu(&mut self, rows: Vec<(String, super::chat_actions::Action)>) {
+        self.popup(
+            msg!(view.chat_actions),
+            rows.into_iter()
+                .map(|(text, action)| (text, Choice::ChatAction(action)))
+                .collect(),
+        );
     }
     fn popup(&mut self, title: &str, rows: Vec<(String, Choice)>) {
         self.menu = Some(Menu {
@@ -1687,6 +1724,7 @@ impl App {
             Choice::DeleteSession(review) => return Command::DeleteSession(review),
             Choice::ForceWithdrawSession(review) => return Command::ForceWithdrawSession(review),
             Choice::ForceWithdrawQuestion(review) => return Command::ForceWithdrawQuestion(review),
+            Choice::ChatAction(a) => return Command::ChatAction(a),
             Choice::OpenRoundAnswers => return Command::OpenRoundAnswers,
             Choice::ConfirmRoundRecovery(review, action) => {
                 return Command::ConfirmRoundRecovery(review, action);
@@ -1808,6 +1846,13 @@ impl App {
         }
     }
     pub fn event(&mut self, event: Event) -> Command {
+        if let Some(editor) = &mut self.chat_editor {
+            let command = editor.event(event);
+            if editor.closed {
+                self.chat_editor = None;
+            }
+            return command;
+        }
         if matches!(&event, Event::FocusLost | Event::Resize(..))
             || matches!(&event, Event::Key(key) if key.kind == KeyEventKind::Press)
         {
@@ -2075,9 +2120,16 @@ impl App {
             && self.approval.is_none()
             && self.menu.is_none()
             && self.rewind.is_none()
-            && matches!(&event, Event::Key(k) if k.kind == KeyEventKind::Press && k.code == KeyCode::F(12))
+            && matches!(&event, Event::Key(k) if k.kind == KeyEventKind::Press && matches!(k.code,KeyCode::F(7|12)))
         {
-            return Command::OpenRound;
+            if self.session.as_ref().is_some_and(Session::is_chat)
+                && matches!(&event,Event::Key(k) if k.code==KeyCode::F(7))
+            {
+                return Command::ManageChat;
+            }
+            if matches!(&event,Event::Key(k) if k.code==KeyCode::F(12)) {
+                return Command::OpenRound;
+            }
         }
         if self.rewind.is_some() {
             return match event {
@@ -2941,6 +2993,9 @@ impl App {
         Command::None
     }
     pub fn draw(&mut self, f: &mut ratatui::Frame) {
+        if let Some(editor) = &self.chat_editor {
+            return editor.draw(f);
+        }
         if let Some(form) = self.answer_form.as_mut().filter(|f| f.visible) {
             let (left, right) = self.project_files.layout(f.area(), true);
             if left.is_empty() {
@@ -4689,7 +4744,7 @@ mod tests {
                 });
         assert!(logical.contains(&format!("{newest}  ·  2026-12-04 17:00:00 UTC\n{oldest}")));
 
-        for command in ["/session", "/sessions", "/resume", "/decision-draft"] {
+        for command in ["/session", "/sessions", "/resume"] {
             app.event(Event::Paste(command.into()));
             assert!(app.completion.is_some());
             assert_eq!(
@@ -4972,16 +5027,12 @@ mod tests {
         assert!(buffer_text(&draw(&mut a, 100, 24)).contains("Commands"));
         key(&mut a, KeyCode::Char('s'));
         key(&mut a, KeyCode::Char('t'));
-        assert_eq!(a.completion.as_ref().unwrap().items.len(), 2);
-        key(&mut a, KeyCode::Down);
+        assert_eq!(a.completion.as_ref().unwrap().items.len(), 1);
         assert_eq!(key(&mut a, KeyCode::Tab), Command::None);
-        assert_eq!(a.input.text, "/stage ");
-        key(&mut a, KeyCode::Char('p'));
-        assert_eq!(key(&mut a, KeyCode::Enter), Command::None);
-        assert_eq!(a.input.text, "/stage prd ");
+        assert_eq!(a.input.text, "/status ");
         assert_eq!(
             key(&mut a, KeyCode::Enter),
-            Command::Submit("/stage prd ".into())
+            Command::Submit("/status ".into())
         );
         a.busy = true;
         key(&mut a, KeyCode::Char('/'));
@@ -4990,9 +5041,9 @@ mod tests {
         assert!(a.completion.is_none());
         assert_eq!(key(&mut a, KeyCode::Esc), Command::Cancel);
         ctrl(&mut a, 'c');
-        a.event(Event::Paste("/approve".into()));
+        a.event(Event::Paste("/budget".into()));
         assert_eq!(key(&mut a, KeyCode::Enter), Command::None);
-        assert_eq!(a.input.text, "/approve ");
+        assert_eq!(a.input.text, "/budget ");
         assert!(a.busy);
         a.input.clear();
         a.event(Event::Paste("/sta".into()));

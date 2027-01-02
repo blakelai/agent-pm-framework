@@ -2,6 +2,12 @@
 
 ## Development Scope
 
+When changing ordinary Chat, tools, interaction or recovery, follow [Chat tool contract](Architecture-Decisions/Chat-Tool-Contract.md).
+
+When changing legacy task identity, progress, completion or continuation, follow [Delegation and task continuity](Architecture-Decisions/Task-Runtime.md).
+
+When changing document writes, revisions, versioning, review, validation or readiness, read [Document lifecycle and validation](Architecture-Decisions/Document-Lifecycle-and-Validation.md). Deviations require an explicit design decision and regression proof.
+
 This file governs contributors working on the pm-agent application. Vault initialization excludes it. Use synthetic projects to test compatibility with Vault governance, settings, approvals and Run records.
 
 ## Project Structure & Module Organization
@@ -37,3 +43,5 @@ Use an imperative subject. Describe the problem, change and observed checks. Lin
 ## Configuration & Test Data
 
 Supply credentials through the environment. Keep private `.pm-agent/` state, build output and real project data outside commits.
+
+For coding-host submissions and claim proofs, see [native document submission](../tools/README.md#native-document-submission).

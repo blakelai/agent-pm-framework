@@ -136,7 +136,9 @@ fn safe_target(w: &Workspace, path: &str) -> Result<()> {
     );
     Ok(())
 }
-pub fn scope(records: &Records, meta: &Value) -> Result<()> {
+// Keep the two declarations separate. Paths can be planned, and even for
+// existing records a path and an ID are distinct pins on a held question.
+fn scope_members(meta: &Value) -> Result<(BTreeSet<String>, BTreeSet<String>)> {
     ensure!(
         meta["clarification_schema"] == PROFILE,
         "Unsupported clarification profile"
@@ -147,9 +149,11 @@ pub fn scope(records: &Records, meta: &Value) -> Result<()> {
         ids.len() + paths.len() <= 100,
         "Question scope exceeds 100 explicit targets; split the question"
     );
+    let counts = (ids.len(), paths.len());
+    let ids = BTreeSet::from_iter(ids);
+    let paths = BTreeSet::from_iter(paths);
     ensure!(
-        ids.iter().collect::<BTreeSet<_>>().len() == ids.len()
-            && paths.iter().collect::<BTreeSet<_>>().len() == paths.len(),
+        counts == (ids.len(), paths.len()),
         "Question scope must not contain duplicate targets"
     );
     match meta["blocking_scope"].as_str() {
@@ -163,6 +167,20 @@ pub fn scope(records: &Records, meta: &Value) -> Result<()> {
         ),
         _ => anyhow::bail!("blocking_scope must be project or records"),
     }
+    Ok((ids, paths))
+}
+
+// The proposal has already passed ask_metadata, including live identity checks.
+// Compare its declaration without changing either document or its receipt hash.
+pub(crate) fn same_question_scope(existing: &Value, proposal: &Value) -> Result<bool> {
+    Ok(["session_id", "decision_impact", "blocking_scope"]
+        .iter()
+        .all(|key| existing.get(*key) == proposal.get(*key))
+        && scope_members(existing)? == scope_members(proposal)?)
+}
+
+pub fn scope(records: &Records, meta: &Value) -> Result<()> {
+    let (ids, paths) = scope_members(meta)?;
     for id in ids {
         records::identifier(&id)?;
         records.by_id(&id).with_context(|| {
@@ -325,16 +343,47 @@ pub fn answer(w: &Workspace, d: &Document) -> Result<String> {
 }
 
 pub(crate) fn conclusion_section<'a>(text: &'a str, id: &str) -> Result<&'a str> {
+    Ok(resolved_block(text, id)?.0)
+}
+
+fn resolved_block<'a>(text: &'a str, id: &str) -> Result<(&'a str, usize)> {
+    let (section, line) = decision_block(text, id)?;
+    if let Some(target) = section
+        .strip_prefix("<!-- consolidated:")
+        .and_then(|s| s.strip_suffix(" -->"))
+    {
+        ensure!(
+            target.starts_with("QUESTION-")
+                && target
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || c == '-'),
+            "Invalid consolidated locator"
+        );
+        let (body, start) = decision_block(text, target)?;
+        ensure!(!body.contains("<!--"), "Invalid consolidated decision");
+        return Ok((body, start));
+    }
+    Ok((section, line))
+}
+pub(crate) fn conclusion_lines(text: &str, id: &str) -> Result<std::ops::Range<usize>> {
+    let (body, line) = resolved_block(text, id)?;
+    Ok(line..line + body.lines().count())
+}
+fn decision_block<'a>(text: &'a str, id: &str) -> Result<(&'a str, usize)> {
     let start = format!("<!-- decision:{id} -->\n");
     let end = format!("\n<!-- end:{id} -->");
     ensure!(
         text.matches(&start).count() == 1 && text.matches(&end).count() == 1,
         "Ambiguous or missing conclusion section"
     );
-    let (_, tail) = text.split_once(&start).context("Missing decision start")?;
+    let (before, tail) = text.split_once(&start).context("Missing decision start")?;
+    ensure!(
+        before.is_empty() || before.ends_with('\n'),
+        "Invalid decision locator"
+    );
     let (decision, _) = tail.split_once(&end).context("Missing decision end")?;
     ensure!(!decision.trim().is_empty(), "Empty reviewed decision");
-    Ok(decision)
+    Ok((decision, before.lines().count() + 2))
 }
 pub fn record_answer(w: &Workspace, path: &str, session: &str, source: &str) -> Result<()> {
     let d = records::read(w, path)?;
@@ -650,7 +699,7 @@ fn work_impact(
     Ok((effective_affected(records, d)?, None))
 }
 
-fn affected(records: &Records, d: &Document) -> Result<BTreeMap<String, String>> {
+pub(crate) fn affected(records: &Records, d: &Document) -> Result<BTreeMap<String, String>> {
     if d.metadata["workflow_status"] == "withdrawn" {
         ensure!(
             withdrawn(d),
@@ -677,7 +726,7 @@ fn affected(records: &Records, d: &Document) -> Result<BTreeMap<String, String>>
 
 // Caller has validated the explicit scope. Include descendants even for an
 // invalidated resolution. A stale answer can never establish independence.
-fn declared_impact(records: &Records, d: &Document) -> Result<BTreeMap<String, String>> {
+pub(crate) fn declared_impact(records: &Records, d: &Document) -> Result<BTreeMap<String, String>> {
     let mut paths = BTreeMap::new();
     if d.metadata["blocking_scope"] == "project" {
         paths.insert("*".into(), "Project-wide information gap".into());
@@ -699,7 +748,7 @@ fn declared_impact(records: &Records, d: &Document) -> Result<BTreeMap<String, S
     for id in roots {
         let root = records.by_id(&id)?;
         paths.insert(root.path.clone(), format!("Explicit affected record {id}"));
-        for c in inspection::graph(records, &id)?.0 {
+        for c in inspection::dependency_graph(records, &id, false)?.0 {
             paths.entry(c.path).or_insert_with(|| {
                 format!(
                     "Recorded dependency: {}",
@@ -822,8 +871,23 @@ pub(crate) fn candidate_scope(
     citations: &[Value],
 ) -> Result<BTreeSet<String>> {
     let mut seeds = BTreeSet::from([path.to_owned()]);
+    let mut scoped = BTreeSet::new();
     if let Some(text) = content {
-        let candidate = records::parse_document(path, text)?;
+        let mut candidate = records::parse_document(path, text)?;
+        if crate::traceability::declares_scope(&candidate) {
+            scoped = crate::claims::scoped_sources(&records.workspace, path, &candidate.metadata);
+            // Strip only evidence projections from the temporary impact graph.
+            // A parent, item, AC or other explicit edge to the same path survives.
+            for key in ["evidence_paths", "sources"] {
+                if let Some(rows) = candidate.metadata[key].as_array_mut() {
+                    rows.retain(|row| {
+                        !row.as_str()
+                            .or_else(|| row["resource"].as_str())
+                            .is_some_and(|p| scoped.contains(p))
+                    });
+                }
+            }
+        }
         seeds.extend(crate::validation::scope_dependencies(records, &candidate)?);
         if let Some(id) = &candidate.id
             && records
@@ -839,6 +903,7 @@ pub(crate) fn candidate_scope(
         citations
             .iter()
             .filter_map(|c| c["path"].as_str())
+            .filter(|p| !scoped.contains(*p))
             .map(str::to_owned),
     );
     dependency_closure(records, seeds)
@@ -888,13 +953,94 @@ pub(crate) fn saved_design_clear(
     .is_empty())
 }
 
-fn blockers_in(
+pub(crate) fn blockers_in(
     records: &Records,
     path: &str,
     content: Option<&str>,
     citations: &[Value],
 ) -> Result<Vec<Blocker>> {
     blockers_at(records, path, content, citations, execution::Target::Live)
+}
+
+// A sibling REQ question may reach the owner through satisfies. Only
+// exclude it for a case whose old and proposed criteria both prove separation.
+fn independent_case(
+    r: &Records,
+    q: &Document,
+    path: &str,
+    text: &str,
+    citations: &[Value],
+) -> Result<bool> {
+    if q.metadata["workflow_status"] != "open"
+        || q.metadata["blocking_scope"] != "records"
+        || q.metadata.get("answer_path").is_some()
+    {
+        return Ok(false);
+    }
+    let Some(CaseReachability { siblings, seen }) = case_reachability(r, path, text, citations)?
+    else {
+        return Ok(false);
+    };
+    let roots = VerifiedDecisionContext::resolve(r, q)?.direct;
+    Ok(!roots.is_empty()
+        && roots.is_subset(&siblings)
+        && roots.is_disjoint(&seen)
+        && !seen.contains(&q.path))
+}
+
+struct CaseReachability {
+    siblings: BTreeSet<String>,
+    seen: BTreeSet<String>,
+}
+
+/// Keep direct citations and all alternate routes to an unselected sibling.
+fn case_reachability(
+    r: &Records,
+    path: &str,
+    text: &str,
+    citations: &[Value],
+) -> Result<Option<CaseReachability>> {
+    let tc = records::parse_document(path, text)?;
+    let mut excluded = crate::traceability::excluded_edges(r, &tc)?;
+    if let Some(old) = r.active.iter().find(|d| d.path == path) {
+        let prior = crate::traceability::excluded_edges(r, old)?;
+        for (owner, targets) in &mut excluded {
+            targets.retain(|p| prior.get(owner).is_some_and(|paths| paths.contains(p)));
+        }
+    }
+    let siblings = excluded
+        .values()
+        .flatten()
+        .cloned()
+        .collect::<BTreeSet<_>>();
+    if siblings.is_empty() {
+        return Ok(None);
+    }
+    let mut direct = crate::validation::scope_dependencies(r, &tc)?;
+    direct.extend(
+        citations
+            .iter()
+            .filter_map(|c| c["path"].as_str().map(str::to_owned)),
+    );
+    // Suppress only the owner's unselected satisfies edges. A second
+    // dependency reaching that same REQ still blocks the candidate.
+    if let Some(old) = r.active.iter().find(|d| d.path == path) {
+        direct.extend(crate::validation::scope_dependencies(r, old)?);
+    }
+    let mut seen = BTreeSet::new();
+    while let Some(p) = direct.pop_first() {
+        if !seen.insert(p.clone()) {
+            continue;
+        }
+        if let Some(doc) = r.active.iter().find(|d| d.path == p) {
+            let mut edges = crate::validation::scope_dependencies(r, doc)?;
+            if let Some(omitted) = excluded.get(&p) {
+                edges.retain(|target| !omitted.contains(target));
+            }
+            direct.extend(edges);
+        }
+    }
+    Ok(Some(CaseReachability { siblings, seen }))
 }
 
 fn blockers_at(
@@ -931,6 +1077,12 @@ fn blockers_at(
                     let hit = targets
                         .iter()
                         .find_map(|p| paths.get(p).map(|r| format!("{p}: {r}")));
+                    if hit.is_some()
+                        && let Some(text) = content
+                        && independent_case(records, q, path, text, citations).unwrap_or(false)
+                    {
+                        continue;
+                    }
                     if hit.is_some()
                         && let Some(text) = content
                         && execution::permits_at(
@@ -975,12 +1127,40 @@ fn joint_scope(records: &Records, q: &Document, brd: &str, plan: &str) -> Result
     Ok(paths == BTreeSet::from([brd.to_owned(), plan.to_owned()]))
 }
 
+/// Live facts for a pinned Question, rechecked on review and confirmation.
+pub(crate) trait PlanQuestions {
+    fn ordinary_chat(&self) -> bool {
+        false
+    }
+    fn unanswered(&self, question: &Document) -> bool;
+    fn held_remainder(&self, path: &str) -> Option<String>;
+    fn split_targets(
+        &self,
+        records: &Records,
+        question: &Document,
+        citations: &[Value],
+    ) -> Result<Option<BTreeSet<String>>>;
+}
+
 pub(crate) enum Discussion<'a> {
+    Independent(&'a dyn PlanQuestions),
     Existing(&'a str, &'a str),
     First(&'a crate::runtime::FirstDiscussion),
 }
 
+/// A legacy singular path can identify one anchor, never grant scope.
+/// The complete set is always recomputed from the Question and its graph.
+pub(crate) fn matches_pending_roots(row: &Value, roots: &BTreeSet<String>) -> bool {
+    match (row.get("affected_path"), row.get("affected_paths")) {
+        (Some(Value::String(anchor)), None) => roots.contains(anchor),
+        (None, Some(paths)) => roots.len() > 1 && paths == &json!(roots),
+        _ => false,
+    }
+}
+
 pub(crate) struct ProvisionalScope {
+    pub impact_only: BTreeMap<String, Value>,
+    pub roots: BTreeMap<String, BTreeSet<String>>,
     pub questions: Vec<(String, String, String)>,
     // A publication may contain several decisions. Bind eligibility to the
     // exact pinned Question, not just its shared conclusion asset.
@@ -991,16 +1171,20 @@ pub(crate) fn provisional_questions(
     w: &Workspace,
     path: &str,
     affected_path: &str,
-    lineage: &BTreeSet<&str>,
-    discussion: Option<Discussion<'_>>,
+    parents: &[Document],
+    discussion: Discussion<'_>,
     content: &str,
     citations: &[Value],
 ) -> Result<ProvisionalScope> {
     let records = Records::for_edit(w)?;
     let targets = candidate_scope(&records, path, Some(content), citations)?;
+    let case = case_reachability(&records, path, content, citations)?;
     let meta = records::parse_document(path, content)?.metadata;
     let mut questions = Vec::new();
+    let mut impact_only = BTreeMap::new();
     let mut advisory_pins = BTreeMap::new();
+    let lineage: BTreeSet<_> = parents.iter().map(|d| d.path.as_str()).collect();
+    let mut roots = BTreeMap::new();
     for q in records
         .active
         .iter()
@@ -1015,55 +1199,69 @@ pub(crate) fn provisional_questions(
             .iter()
             .filter(|p| affected.contains_key(*p))
             .collect();
-        if intersections.is_empty() || execution::permits(w, q, path, content, citations)? {
+        if intersections.is_empty()
+            || independent_case(&records, q, path, content, citations)?
+            || execution::permits(w, q, path, content, citations)?
+        {
             continue;
         }
-        if meta["type"] == "plan" && meta["advisory_only"] == true {
+        let advisory = crate::draft_lifecycle::conditional_plan(&meta, path)
+            == Some(crate::draft_lifecycle::ConditionalPlan::Proposal);
+        if let Discussion::Independent(session) = discussion
+            && session.ordinary_chat()
+            && !advisory
+        {
+            let context = VerifiedDecisionContext::resolve(&records, q)?;
+            ensure!(
+                // An existing draft can itself be a recorded descendant. The
+                // declared root and inherited pins are checked below in either case.
+                intersections.iter().all(|p| p.as_str() == path
+                    || lineage.contains(p.as_str())
+                    || case
+                        .as_ref()
+                        .is_some_and(|c| c.siblings.contains(*p) && !c.seen.contains(*p))),
+                "Unresolved dependency outside the draft lineage: {}",
+                q.path
+            );
+            let kind = records::string(&meta, "type")?;
+            let inherited = context.inherited_roots(&records, &kind, parents)?;
+            // A later impact list is not a retroactive edit to a pinned ancestor.
+            // Keep explicit, existing and split holds in the normal admission path.
+            if inherited.is_empty()
+                && crate::grounding::design_parent(&kind).is_some()
+                && parents.iter().any(|p| context.direct.contains(&p.path))
+                && !records
+                    .active
+                    .iter()
+                    .any(|d| d.path == path && context.registered(d))
+                && !citations.iter().any(|pin| pin["path"] == q.path)
+                && context.unpublished_scope(&records)
+            {
+                impact_only.insert(q.path.clone(), json!({"title":q.title,"sha256":q.hash}));
+                continue;
+            }
+            let paths = context
+                .roots(path, inherited)
+                .with_context(|| format!("Unresolved dependency blocks this draft: {}", q.path))?;
+            context.admit(&records, session, &paths, citations)?;
+            if crate::draft_lifecycle::discussion(&meta, path) {
+                for root in &paths {
+                    advisory_pins.extend(context.published_basis(&records, root, citations)?);
+                }
+            }
+            roots.insert(records::string(&q.metadata, "id")?, paths);
+        } else if advisory {
             let pins = |d: &Document| {
                 citations
                     .iter()
                     .any(|c| c["path"] == d.path && c["sha256"] == d.hash)
             };
-            let targets = list(&q.metadata, "affected_paths")?;
-            let future = targets
-                .iter()
-                .find(|p| p.starts_with("05_Backlog/"))
-                .context("Expected a scoped future work item")?;
             ensure!(
-                questions.is_empty()
-                    && pins(q)
-                    && q.metadata["workflow_status"] == "open"
-                    && q.metadata["blocking_scope"] == "records"
-                    && list(&q.metadata, "affected_ids")?.is_empty()
-                    && targets.len() == 2
-                    && targets.iter().any(|p| p == path)
-                    && !w.path(future)?.exists()
-                    && intersections.iter().all(|p| p.as_str() == path),
+                questions.is_empty() && intersections.iter().all(|p| p.as_str() == path),
                 "Only the proposal itself may intersect this pinned open scope"
             );
-            let session = records::string(&q.metadata, "session_id")?;
-            advisory_pins.extend(
-                records
-                    .active
-                    .iter()
-                    .filter(|r| {
-                        r.kind == "question"
-                            && pins(r)
-                            && r.metadata["session_id"] == session
-                            && r.metadata["workflow_status"] == "resolved"
-                            && list(&r.metadata, "affected_paths")
-                                .is_ok_and(|paths| paths.contains(future))
-                            && cleared(&records, r)
-                            && crate::runtime::Session::verify_published_source(w, &records, r)
-                                .is_ok()
-                    })
-                    .map(|r| (r.path.clone(), r.hash.clone())),
-            );
-            ensure!(
-                !advisory_pins.is_empty(),
-                "Pin the published decision for the same proposed work. This does not settle the open question."
-            );
-        } else if let Some(Discussion::First(pair)) = discussion {
+            advisory_pins.extend(proposal_basis(&records, q, path, pins)?);
+        } else if let Discussion::First(pair) = discussion {
             let pinned = |path: &str, digest: &str| {
                 citations
                     .iter()
@@ -1117,8 +1315,19 @@ pub(crate) fn provisional_questions(
                     found = true;
                 }
             }
-            ensure!(found, "Pin a published decision on this same BRD");
-        } else if let Some(Discussion::Existing(brd, plan)) = discussion {
+            if !found {
+                // No published premise exists. Never use this route to omit a
+                // sibling, reclassify a staged answer or spend a deferral.
+                ensure!(
+                    matches!(discussion,Discussion::Independent(s) if s.unanswered(q))
+                        && !records.active.iter().any(|d| d.kind == "question"
+                            && d.metadata["session_id"] == session
+                            && d.metadata["workflow_status"] == "resolved"
+                            && only_parent(d)),
+                    "Pin a published decision on this same BRD"
+                );
+            }
+        } else if let Discussion::Existing(brd, plan) = discussion {
             ensure!(
                 q.metadata["workflow_status"] == "open"
                     && joint_scope(&records, q, brd, plan)?
@@ -1143,7 +1352,15 @@ pub(crate) fn provisional_questions(
                     && crate::runtime::Session::verify_published_source(w, &records, r).is_ok()),
                 "Pin the verified published sibling decision for this exact pair"
             );
-        } else {
+        } else if let Discussion::Independent(state) = discussion {
+            // A split retains the whole published impact set. Admit one direct
+            // member at a time, never a descendant merely reached by the graph.
+            let direct = if let Some(targets) = state.split_targets(&records, q, citations)? {
+                targets.contains(affected_path)
+            } else {
+                list(&q.metadata, "affected_paths")? == [affected_path]
+                    && list(&q.metadata, "affected_ids")?.is_empty()
+            };
             ensure!(
                 intersections.iter().any(|p| p.as_str() == affected_path)
                     && intersections
@@ -1151,8 +1368,7 @@ pub(crate) fn provisional_questions(
                         .all(|p| p.as_str() == affected_path || lineage.contains(p.as_str()))
                     && q.metadata["workflow_status"] == "open"
                     && q.metadata["blocking_scope"] == "records"
-                    && list(&q.metadata, "affected_paths")? == [affected_path]
-                    && list(&q.metadata, "affected_ids")?.is_empty(),
+                    && direct,
                 "Unresolved dependency blocks this draft: {}",
                 q.path
             );
@@ -1170,6 +1386,8 @@ pub(crate) fn provisional_questions(
     }
     questions.sort();
     Ok(ProvisionalScope {
+        impact_only,
+        roots,
         questions,
         advisory_pins,
     })
@@ -1203,4 +1421,268 @@ pub fn has_open(w: &Workspace) -> Result<bool> {
         }
     }
     Ok(false)
+}
+
+/// Direct scope includes declared future paths. Only a current, unique record
+/// can resolve an ID. Dependency scope can block work but never grants adoption.
+pub(crate) struct VerifiedDecisionContext<'a> {
+    pub question: &'a Document,
+    pub direct: BTreeSet<String>,
+    dependencies: BTreeSet<String>,
+}
+impl<'a> VerifiedDecisionContext<'a> {
+    pub fn resolve(records: &Records, question: &'a Document) -> Result<Self> {
+        let meta = &question.metadata;
+        scope(records, meta)?;
+        ensure!(
+            question.kind == "question"
+                && records
+                    .by_id(question.id.as_deref().context("Missing Question ID")?)?
+                    .path
+                    == question.path,
+            "Invalid Question identity"
+        );
+        let mut direct = BTreeSet::new();
+        if meta["blocking_scope"] == "project" {
+            direct.insert("*".into());
+        }
+        for id in list(meta, "affected_ids")? {
+            direct.insert(records.by_id(&id)?.path.clone());
+        }
+        for path in list(meta, "affected_paths")? {
+            direct.insert(records.scope_path(&path)?);
+        }
+        let dependencies = if direct.contains("*") {
+            BTreeSet::new()
+        } else {
+            dependency_closure(records, direct.clone())?
+        };
+        Ok(Self {
+            question,
+            direct,
+            dependencies,
+        })
+    }
+    // Parents run from the immediate dependency to the design root. Only
+    // the segment descended from a declared target inherits this Question.
+    pub(crate) fn pending_roots(
+        &self,
+        records: &Records,
+        target: &Document,
+        parents: &[Document],
+    ) -> Result<Option<BTreeSet<String>>> {
+        Ok(self.roots(
+            &target.path,
+            self.inherited_roots(records, &target.kind, parents)?,
+        ))
+    }
+    fn roots(&self, path: &str, mut inherited: BTreeSet<String>) -> Option<BTreeSet<String>> {
+        if inherited.is_empty() && self.direct.contains(path) {
+            inherited.insert(path.into());
+        }
+        (!inherited.is_empty()).then_some(inherited)
+    }
+    // Impact is a property of the current public ledger. Private answers
+    // and deferrals neither create a dependency nor clear one. Any split,
+    // including a damaged sibling, still requires normal admission.
+    fn unpublished_scope(&self, records: &Records) -> bool {
+        let q = self.question;
+        let m = &q.metadata;
+        m["workflow_status"] == "open"
+            && m["blocking_scope"] == "records"
+            && m.get("answer_path").is_none()
+            && m["previous_answers"].is_null()
+            && m["partial_of"].is_null()
+            && !records
+                .active
+                .iter()
+                .any(|d| d.kind == "question" && d.metadata["partial_of"]["path"] == q.path)
+    }
+    fn registered(&self, d: &Document) -> bool {
+        let q = self.question;
+        let m = &d.metadata;
+        crate::traceability::recorded_paths(m).any(|p| p == q.path)
+            || m["pending_decisions"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .any(|row| row["id"] == q.metadata["id"])
+            || m["evidence_ranges"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .any(|pin| pin["path"] == q.path)
+    }
+    fn inherited_roots(
+        &self,
+        records: &Records,
+        kind: &str,
+        parents: &[Document],
+    ) -> Result<BTreeSet<String>> {
+        let q = self.question;
+        let mut merged = BTreeSet::new();
+        for (d, roots) in crate::claims::lineage::pending_branches(records, parents, |d| {
+            // Design edges select requirements or ACs. Joint discussions
+            // instead pin the whole parent ledger as a planning premise.
+            self.direct.contains(&d.path)
+                && (crate::grounding::design_parent(kind).is_none() || self.registered(d))
+        })? {
+            // A case selects a subset of the owner's requirements. Verify the
+            // complete owner row but propagate only the selected branches.
+            let owner_scope;
+            let recorded = if d.kind == "pbi" {
+                let upstream = crate::claims::lineage::recorded_design(records, d)?;
+                owner_scope = self
+                    .pending_roots(records, d, &upstream)?
+                    .context("Missing acceptance owner scope")?;
+                &owner_scope
+            } else {
+                &roots
+            };
+            let matching = d.metadata["pending_decisions"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter(|row| row["id"] == q.metadata["id"])
+                .collect::<Vec<_>>();
+            let pins = d.metadata["sources"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter(|pin| pin["resource"] == q.path)
+                .collect::<Vec<_>>();
+            ensure!(
+                matches!(matching.as_slice(), [row] if row["question_sha256"]==q.hash
+                    && row["question"]==q.title && matches_pending_roots(row,recorded))
+                    && matches!(pins.as_slice(),[pin] if pin["sha256"]==q.hash),
+                "Each upstream design record must already record this exact pending decision: {} at {}",
+                q.path,
+                d.path
+            );
+            merged.extend(roots);
+        }
+        Ok(merged)
+    }
+
+    fn admit(
+        &self,
+        records: &Records,
+        session: &dyn PlanQuestions,
+        roots: &BTreeSet<String>,
+        citations: &[Value],
+    ) -> Result<()> {
+        let q = self.question;
+        ensure!(
+            q.metadata["workflow_status"] == "open"
+                && q.metadata["blocking_scope"] == "records"
+                && !roots.is_empty()
+                && roots.is_subset(&self.direct),
+            "Unresolved dependency blocks this draft: {}",
+            q.path
+        );
+        ensure!(
+            citations
+                .iter()
+                .any(|c| c["path"] == q.path && c["sha256"] == q.hash),
+            "Read and cite the current pending Question {}",
+            q.path
+        );
+        match session.split_targets(records, q, citations)? {
+            Some(targets) => ensure!(
+                targets == self.direct,
+                "Partial decision scope changed for {}",
+                q.path
+            ),
+            None => ensure!(
+                session.unanswered(q),
+                "An explicit deferral or unresolved-only proposal for the current Question is required: {}",
+                q.path
+            ),
+        }
+        Ok(())
+    }
+
+    fn published_basis(
+        &self,
+        records: &'a Records,
+        root: &str,
+        citations: &[Value],
+    ) -> Result<BTreeMap<String, String>> {
+        let mut basis = BTreeMap::new();
+        let mut relevant = false;
+        for d in records.active.iter().filter(|d| {
+            d.kind == "question"
+                && d.metadata["session_id"] == self.question.metadata["session_id"]
+                && d.metadata["workflow_status"] == "resolved"
+        }) {
+            if !Self::resolve(records, d)?.direct.contains(root) {
+                continue;
+            }
+            relevant = true;
+            if citations
+                .iter()
+                .any(|c| c["path"] == d.path && c["sha256"] == d.hash)
+            {
+                ensure!(cleared(records, d), "Stale published premise {}", d.path);
+                crate::runtime::Session::verify_published_source(&records.workspace, records, d)?;
+                basis.insert(d.path.clone(), d.hash.clone());
+            }
+        }
+        ensure!(
+            !relevant || !basis.is_empty(),
+            "Pin a published decision on this same BRD"
+        );
+        Ok(basis)
+    }
+    // Check both directions. Sharing a glossary alone does not make
+    // either record an upstream dependency of the other.
+    pub fn intersects(&self, targets: &BTreeSet<String>, closure: &BTreeSet<String>) -> bool {
+        self.direct.contains("*")
+            || !self.direct.is_disjoint(closure)
+            || !self.dependencies.is_disjoint(targets)
+    }
+}
+
+pub(crate) fn proposal_basis(
+    records: &Records,
+    q: &Document,
+    path: &str,
+    pins: impl Fn(&Document) -> bool,
+) -> Result<BTreeMap<String, String>> {
+    let targets = list(&q.metadata, "affected_paths")?;
+    let future = targets
+        .iter()
+        .find(|p| p.starts_with("05_Backlog/"))
+        .context("Expected a scoped future work item")?;
+    ensure!(
+        pins(q)
+            && q.metadata["workflow_status"] == "open"
+            && q.metadata["blocking_scope"] == "records"
+            && list(&q.metadata, "affected_ids")?.is_empty()
+            && targets.len() == 2
+            && targets.iter().any(|p| p == path)
+            && !records.workspace.path(future)?.exists(),
+        "Only the proposal itself may intersect this pinned open scope"
+    );
+    let session = records::string(&q.metadata, "session_id")?;
+    let advisory_pins: BTreeMap<_, _> = records
+        .active
+        .iter()
+        .filter(|r| {
+            r.kind == "question"
+                && pins(r)
+                && r.metadata["session_id"] == session
+                && r.metadata["workflow_status"] == "resolved"
+                && list(&r.metadata, "affected_paths").is_ok_and(|paths| paths.contains(future))
+                && cleared(records, r)
+                && crate::runtime::Session::verify_published_source(&records.workspace, records, r)
+                    .is_ok()
+        })
+        .map(|r| (r.path.clone(), r.hash.clone()))
+        .collect();
+    ensure!(
+        !advisory_pins.is_empty(),
+        "Pin the published decision for the same proposed work. This does not settle the open question."
+    );
+    Ok(advisory_pins)
 }
