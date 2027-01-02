@@ -1235,8 +1235,7 @@ pub(crate) fn provisional_questions(
                     .iter()
                     .any(|d| d.path == path && context.registered(d))
                 && !citations.iter().any(|pin| pin["path"] == q.path)
-                && session.unanswered(q)
-                && session.held_remainder(&q.path).is_none()
+                && context.unpublished_scope(&records)
             {
                 impact_only.insert(q.path.clone(), json!({"title":q.title,"sha256":q.hash}));
                 continue;
@@ -1482,6 +1481,22 @@ impl<'a> VerifiedDecisionContext<'a> {
             inherited.insert(path.into());
         }
         (!inherited.is_empty()).then_some(inherited)
+    }
+    // Impact is a property of the current public ledger. Private answers
+    // and deferrals neither create a dependency nor clear one. Any split,
+    // including a damaged sibling, still requires normal admission.
+    fn unpublished_scope(&self, records: &Records) -> bool {
+        let q = self.question;
+        let m = &q.metadata;
+        m["workflow_status"] == "open"
+            && m["blocking_scope"] == "records"
+            && m.get("answer_path").is_none()
+            && m["previous_answers"].is_null()
+            && m["partial_of"].is_null()
+            && !records
+                .active
+                .iter()
+                .any(|d| d.kind == "question" && d.metadata["partial_of"]["path"] == q.path)
     }
     fn registered(&self, d: &Document) -> bool {
         let q = self.question;

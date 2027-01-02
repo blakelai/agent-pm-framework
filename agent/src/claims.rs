@@ -309,11 +309,10 @@ pub(crate) fn verified(w: &Workspace, p: &Packet) -> Result<Option<Receipt>> {
     let Ok((r, page)) = resolve(w, &p.path, &p.candidate_sha256, &mut BTreeSet::new()) else {
         return Ok(None);
     };
-    let current = match page.basis_packet_sha256 {
-        Some(digest) => digest == basis_packet(p)?,
-        None => page.packet_sha256 == p.fingerprint()?,
-    };
-    Ok(current.then_some(r))
+    // Native submissions without a task already recorded the basis as their
+    // full packet digest. Compare like with like in either direction.
+    let recorded = page.basis_packet_sha256.unwrap_or(page.packet_sha256);
+    Ok((recorded == basis_packet(p)?).then_some(r))
 }
 
 // Each derived edge keeps immediate claim identities and a de-duplicated

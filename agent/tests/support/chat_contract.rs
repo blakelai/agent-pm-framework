@@ -2247,7 +2247,10 @@ async fn ordinary_chat_publication_preserves_deferred_brd_scope() {
 
 #[tokio::test]
 async fn later_impact_does_not_rewrite_a_parent_or_require_a_new_hold() {
-    for protocol in [Protocol::Responses, Protocol::ChatCompletions] {
+    for (protocol, mode) in [Protocol::Responses, Protocol::ChatCompletions]
+        .into_iter()
+        .flat_map(|p| ["resume", "fresh", "unanswered", "withdrawn"].map(|mode| (p.clone(), mode)))
+    {
         let (_dir, w) = fixture();
         let src = "01_Sources/Assets/request.md";
         let brd = "04_Requirements/BRD-FIRST.md";
@@ -2260,10 +2263,10 @@ async fn later_impact_does_not_rewrite_a_parent_or_require_a_new_hold() {
         configure_chat(&w, url, &protocol);
         let store = store::Store::open(&w.path(".pm-agent/runtime.sqlite3").unwrap()).unwrap();
         json_chat(&w).arg("Read the brief").output().await.unwrap();
-        let id = store.sessions().unwrap()[0].0.clone();
-        let load = || store.load::<Session>(&id).unwrap();
+        let mut id = store.sessions().unwrap()[0].0.clone();
+        let load = |key: &str| store.load::<Session>(key).unwrap();
         let mut pins = vec![
-            json!({"source_ref":chat_receipts(&load())[0]["source_ref"],"start_line":1,"end_line":1}),
+            json!({"source_ref":chat_receipts(&load(&id))[0]["source_ref"],"start_line":1,"end_line":1}),
         ];
         let mut meta = json!({"id":"BRD-FIRST","type":"brd","title":"First print","language":w.language().unwrap(),"doc_status":"draft"});
         let mut sources = vec![src];
@@ -2279,18 +2282,18 @@ async fn later_impact_does_not_rewrite_a_parent_or_require_a_new_hold() {
                 .output()
                 .await
                 .unwrap();
-            if load().draft_preview.is_some() {
+            if load(&id).draft_preview.is_some() {
                 respond(&w, &id, json!({"action":"approve"}))
                     .output()
                     .await
                     .unwrap();
             }
-            let result = chat_receipts(&load()).pop().unwrap();
+            let result = chat_receipts(&load(&id)).pop().unwrap();
             assert_eq!(
                 result["status"],
                 "saved",
                 "{path} {:?}",
-                chat_receipts(&load())
+                chat_receipts(&load(&id))
                     .iter()
                     .rev()
                     .take(2)
@@ -2298,38 +2301,133 @@ async fn later_impact_does_not_rewrite_a_parent_or_require_a_new_hold() {
             );
             if path == prd {
                 assert_eq!(parent, Some(w.read(brd).unwrap()));
-                let session = load();
+                let session = load(&id);
                 let packet = &session.draft_reviews.last().unwrap().packet;
                 assert_eq!(
                     packet.task_request.as_deref(),
                     Some("Draft only first print")
                 );
-                assert_eq!(packet.impact_only.len(), 1);
+                assert_eq!(packet.impact_only.len(), usize::from(mode != "withdrawn"));
                 assert!(packet.plan_holds.is_empty());
                 assert!(!w.read(prd).unwrap().contains("QUESTION-"));
+                // Chat -> fresh native submission with no conversational task.
+                let submit = |out: std::process::Output| {
+                    assert!(out.status.success(), "{out:?}");
+                    serde_json::from_slice::<Value>(
+                        out.stdout
+                            .trim_ascii()
+                            .rsplit(|b| *b == b'\n')
+                            .next()
+                            .unwrap(),
+                    )
+                    .unwrap()["submission"]
+                        .clone()
+                };
+                let snapshot = store.sessions().unwrap();
+                let current = submit(
+                    json_chat(&w)
+                        .args([
+                            "--submit",
+                            &json!({"name":"read","arguments":{"target":prd}}).to_string(),
+                        ])
+                        .output()
+                        .await
+                        .unwrap(),
+                );
+                let native = store
+                    .sessions()
+                    .unwrap()
+                    .into_iter()
+                    .find(|(k, _)| !snapshot.iter().any(|(old, _)| k == old))
+                    .unwrap()
+                    .0;
+                let mut args = json!({"target":prd,"base_ref":current["source_ref"],"metadata":{},"content":workspace::parse_note(&content).unwrap().1});
+                let native_request = |name: &str, args: &Value| {
+                    let mut cmd = json_chat(&w);
+                    cmd.args([
+                        "--session",
+                        &native,
+                        "--submit",
+                        &json!({"name":name,"arguments":args}).to_string(),
+                    ]);
+                    cmd
+                };
+                let same = submit(native_request("write_draft", &args).output().await.unwrap());
+                assert_eq!(same["status"], "unchanged", "{same}");
+                assert_eq!(same["review"], "supported", "{same}");
+                assert_eq!(same["claim_proof"], result["claim_proof"]);
+                if mode == "fresh" {
+                    // Reading does not import the originating conversation's deferral.
+                    let question = packet.impact_only.keys().next().unwrap();
+                    let selection = submit(
+                        native_request("read", &json!({"target":question}))
+                            .output()
+                            .await
+                            .unwrap(),
+                    );
+                    args["citations"] = json!({"add":[{"source_ref":selection["source_ref"],"start_line":1,"end_line":selection["range"]["end_line"]}]});
+                    let refused =
+                        submit(native_request("write_draft", &args).output().await.unwrap());
+                    assert_eq!(refused["status"], "rejected", "{refused}");
+                    assert!(
+                        refused.to_string().contains("explicit deferral"),
+                        "{refused}"
+                    );
+                }
+                assert!(load(&native).draft_reviews.is_empty());
                 break;
             }
             parent = Some(w.read(brd).unwrap());
-            q.lock().unwrap().extend([reply("ask_clarification",json!({"questions":[{"id":"batch","header":"New scope","question":"Also support batch printing?","affected":[brd,prd]}]})),done()]);
+            q.lock().unwrap().push_back(reply("ask_clarification",json!({"questions":[{"id":"batch","header":"New scope","question":"Also support batch printing?","affected":[brd,prd]}]})));
             json_chat(&w)
                 .args(["--session", &id, "Consider a later extension"])
                 .output()
                 .await
                 .unwrap();
-            let question = load().clarification_round[0].clone();
-            respond(&w, &id, json!({"action":"defer","question":question}))
-                .output()
-                .await
-                .unwrap();
-            q.lock()
-                .unwrap()
-                .extend([reply("read", json!({"target":brd})), done()]);
-            json_chat(&w)
-                .args(["--session", &id, "Read the parent"])
-                .output()
-                .await
-                .unwrap();
-            let r = chat_receipts(&load()).pop().unwrap();
+            let question = load(&id).clarification_round[0].clone();
+            if mode != "unanswered" {
+                q.lock().unwrap().push_back(done());
+                respond(&w, &id, json!({"action":"defer","question":question}))
+                    .output()
+                    .await
+                    .unwrap();
+                if mode == "withdrawn" {
+                    pm_agent::clarification::force_withdrawal::Review::open(&w, &question)
+                        .unwrap()
+                        .apply(&w, &workspace::WorkspaceLock::acquire(&w).unwrap())
+                        .unwrap();
+                }
+            }
+            if mode != "resume" {
+                q.lock().unwrap().extend([
+                    reply("read", json!({"target":src})),
+                    reply("read", json!({"target":brd})),
+                    done(),
+                ]);
+                json_chat(&w)
+                    .arg("Read first print sources")
+                    .output()
+                    .await
+                    .unwrap();
+                id = store
+                    .sessions()
+                    .unwrap()
+                    .into_iter()
+                    .find(|(key, _)| key != &id)
+                    .unwrap()
+                    .0;
+                pins[0]["source_ref"] = chat_receipts(&load(&id))[0]["source_ref"].clone();
+            } else {
+                q.lock()
+                    .unwrap()
+                    .extend([reply("read", json!({"target":brd})), done()]);
+                json_chat(&w)
+                    .args(["--session", &id, "Read the parent"])
+                    .output()
+                    .await
+                    .unwrap();
+            }
+            let r = chat_receipts(&load(&id)).pop().unwrap();
             meta = json!({"id":"PRD-FIRST","type":"prd","title":"First print","parents":[r["source_ref"]],"language":w.language().unwrap(),"doc_status":"draft"});
             pins.push(json!({"source_ref":r["source_ref"],"start_line":1,"end_line":r["range"]["end_line"]}));
             sources.push(brd);
@@ -5316,6 +5414,55 @@ async fn native_document_submission_uses_review_and_receipt() {
         );
         assert_eq!(same["status"], "unchanged", "{same}");
         assert_eq!(same["claim_proof"], save["claim_proof"]);
+        // Same content and effective basis across adapters. A new instruction
+        // must not consume a review, issue a new receipt, or lower readiness.
+        let reply =
+            |name, args| fixture_reply(&protocol, "", vec![call(0, "resubmit", name, args)]);
+        let done = || fixture_reply(&protocol, "done", vec![]);
+        q.lock()
+            .unwrap()
+            .extend([reply("read", json!({"target":path})), done()]);
+        json_chat(&w)
+            .arg("Inspect this draft")
+            .output()
+            .await
+            .unwrap();
+        let fresh = store
+            .sessions()
+            .unwrap()
+            .into_iter()
+            .find(|(key, _)| key != &id)
+            .unwrap()
+            .0;
+        let latest = || {
+            chat_receipts(&store.load::<Session>(&fresh).unwrap())
+                .pop()
+                .unwrap()
+        };
+        let inspected = latest();
+        assert_eq!(inspected["claim_store"]["state"], "current");
+        let args =
+            json!({"target":path,"base_ref":inspected["source_ref"],"content":old["content"]});
+        q.lock()
+            .unwrap()
+            .extend([reply("write_draft", args), done()]);
+        json_chat(&w)
+            .args(["--session", &fresh, "Keep the same text and sources"])
+            .output()
+            .await
+            .unwrap();
+        let unchanged = latest();
+        assert_eq!(unchanged["status"], "unchanged", "{unchanged}");
+        assert_eq!(unchanged["review"], "supported", "{unchanged}");
+        assert_eq!(unchanged["claim_proof"], save["claim_proof"]);
+        assert_eq!(unchanged["readiness"], same["readiness"]);
+        assert!(
+            store
+                .load::<Session>(&fresh)
+                .unwrap()
+                .draft_reviews
+                .is_empty()
+        );
         for target in [
             save["document"]["id"].clone(),
             json!(path),
@@ -5373,7 +5520,7 @@ async fn native_document_submission_uses_review_and_receipt() {
         let stale = output(inspect().await.unwrap());
         assert_eq!(stale["claim_store"]["state"], "review_required");
         assert!(!stale.to_string().contains("evidence_ref"));
-        assert_eq!(requests.lock().unwrap().len(), 1);
+        assert_eq!(requests.lock().unwrap().len(), 5);
         let mut last = save;
         for (mode, version) in [
             ("identical", 1),
