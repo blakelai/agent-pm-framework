@@ -95,7 +95,7 @@ impl Session {
                 else {
                     continue;
                 };
-                if rows.get(&base.path).is_none_or(|row| row["id"] != target) {
+                if base.document_id.as_deref() != Some(target) {
                     continue;
                 }
                 &base.path

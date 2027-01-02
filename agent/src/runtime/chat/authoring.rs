@@ -749,6 +749,7 @@ mod tests {
             chat.pins.insert(
                 key.clone(),
                 discovery::Pin {
+                    document_id: None,
                     path,
                     sha256: hash(note.as_bytes()),
                     first: 1,
@@ -800,6 +801,7 @@ mod tests {
         chat.pins.insert(
             key.into(),
             discovery::Pin {
+                document_id: None,
                 path: path.into(),
                 sha256: hash(note.as_bytes()),
                 first: 1,

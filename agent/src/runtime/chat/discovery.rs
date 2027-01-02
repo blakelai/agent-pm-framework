@@ -1,6 +1,9 @@
 use super::*;
 #[derive(Debug, Serialize, Deserialize, Clone)]
 pub(super) struct Pin {
+    // Historical attribution only. Never authorize edits from this snapshot.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub document_id: Option<String>,
     pub path: String,
     pub sha256: String,
     #[serde(default)]
@@ -228,6 +231,14 @@ pub(super) async fn read(w: &Workspace, s: &mut Session, a: &Value) -> Result<Va
     s.state().pins.insert(
         handle.clone(),
         Pin {
+            document_id: result["document"]["id"]
+                .as_str()
+                .filter(|id| {
+                    catalog
+                        .by_id(id)
+                        .is_ok_and(|d| d.path == path && d.hash == sha256)
+                })
+                .map(str::to_owned),
             path,
             sha256,
             first,

@@ -5470,6 +5470,94 @@ async fn native_document_submission_uses_review_and_receipt() {
             .find(|(key, _)| key != &id)
             .unwrap()
             .0;
+        // No preceding save in the submitting session. The ID must bind
+        // to this read even if a later catalog would resolve it differently.
+        for native in [true, false] {
+            for form in ["id", "handle", "path", "mismatch", "missing", "stale"] {
+                let snapshot = store.sessions().unwrap();
+                let pin = output(
+                    json_chat(&w)
+                        .args(["--submit", &read(path)])
+                        .output()
+                        .await
+                        .unwrap(),
+                );
+                let key = store
+                    .sessions()
+                    .unwrap()
+                    .into_iter()
+                    .find(|(k, _)| !snapshot.iter().any(|(old, _)| k == old))
+                    .unwrap()
+                    .0;
+                let target = match form {
+                    "handle" => pin["source_ref"].clone(),
+                    "path" => json!(path),
+                    "mismatch" => json!("RISK-OTHER"),
+                    _ => pin["document"]["id"].clone(),
+                };
+                let mut args = json!({"target":target,"base_ref":pin["source_ref"],"metadata":{},"content":pin["editable_content"],"citations":[]});
+                if form == "missing" {
+                    args["base_ref"] = Value::Null;
+                }
+                if form == "stale" {
+                    atomic_write(&w.path(path).unwrap(), format!("{original}\n").as_bytes())
+                        .unwrap();
+                }
+                let result = if native {
+                    output(
+                        json_chat(&w)
+                            .args([
+                                "--session",
+                                &key,
+                                "--submit",
+                                &json!({"name":"write_draft","arguments":args}).to_string(),
+                            ])
+                            .output()
+                            .await
+                            .unwrap(),
+                    )
+                } else {
+                    q.lock()
+                        .unwrap()
+                        .extend([reply("write_draft", args), done()]);
+                    assert!(
+                        json_chat(&w)
+                            .args(["--session", &key, "Revise this document"])
+                            .output()
+                            .await
+                            .unwrap()
+                            .status
+                            .success()
+                    );
+                    chat_receipts(&store.load::<Session>(&key).unwrap())
+                        .pop()
+                        .unwrap()
+                };
+                assert_eq!(result["status"], "rejected", "{form} {result}");
+                let summary = || store.load::<Session>(&key).unwrap().handoff(&w).unwrap();
+                let h = summary();
+                if matches!(form, "mismatch" | "missing") {
+                    assert!(h["documents"].get(path).is_none());
+                } else {
+                    assert_eq!(
+                        h["documents"][path]["effect"], "not_applied",
+                        "{native} {form} {h}"
+                    );
+                    assert_eq!(h["documents_to_check"], 1);
+                    assert_eq!(h["check"], "gaps");
+                    assert_eq!(h["new_save_count"], 0);
+                    if form == "stale" {
+                        atomic_write(&w.path(path).unwrap(), original.as_bytes()).unwrap();
+                    }
+                    if form == "id" {
+                        let moved = "04_Requirements/PRD-REASSIGNED.md";
+                        std::fs::rename(w.path(path).unwrap(), w.path(moved).unwrap()).unwrap();
+                        assert_eq!(summary(), h);
+                        std::fs::rename(w.path(moved).unwrap(), w.path(path).unwrap()).unwrap();
+                    }
+                }
+            }
+        }
         let latest = || {
             chat_receipts(&store.load::<Session>(&fresh).unwrap())
                 .pop()
@@ -5617,7 +5705,7 @@ async fn native_document_submission_uses_review_and_receipt() {
         let stale = output(inspect().await.unwrap());
         assert_eq!(stale["claim_store"]["state"], "review_required");
         assert!(!stale.to_string().contains("evidence_ref"));
-        assert_eq!(requests.lock().unwrap().len(), 11);
+        assert_eq!(requests.lock().unwrap().len(), 11 + 6 * 2);
         let mut last = save;
         for (mode, version) in [
             ("identical", 1),

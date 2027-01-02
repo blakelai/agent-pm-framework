@@ -369,6 +369,7 @@ impl Execution<'_> {
         self.s.state().pins.insert(
             key.clone(),
             discovery::Pin {
+                document_id: Some(identity.0.clone()),
                 path: path.into(),
                 sha256: packet.candidate_sha256.clone(),
                 first: 0,
