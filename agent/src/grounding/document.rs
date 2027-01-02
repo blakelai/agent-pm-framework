@@ -64,7 +64,16 @@ fn v2() -> &'static Frozen {
     &V2
 }
 
-pub(crate) const STANDARD_VERSION: u8 = 15;
+pub(crate) const STANDARD_VERSION: u8 = 16;
+fn v15() -> &'static Frozen {
+    static V15: std::sync::LazyLock<Frozen> = std::sync::LazyLock::new(|| Frozen {
+        standard: include_str!("../../resources/prompts/reviewer/document-standard-v15.md").into(),
+        reviewer: include_str!("../../resources/prompts/reviewer/document-v15.md").into(),
+        schema: findings::current_schema(spec()),
+        ..v14().clone()
+    });
+    &V15
+}
 fn v14() -> &'static Frozen {
     static V14: std::sync::LazyLock<Frozen> = std::sync::LazyLock::new(|| Frozen {
         standard: include_str!("../../resources/prompts/reviewer/document-standard-v14.md").into(),
@@ -162,6 +171,9 @@ pub(crate) fn reusable_policy(version: u8, digest: &str, meta: &Value) -> bool {
     }
     // v11 changes how a verdict is submitted. Verified v10 support
     // remains valid under its original rule set, including for plans.
+    if version == 15 {
+        return hash(standard(&v15().standard, meta).as_bytes()) == digest;
+    }
     if version == 14 {
         return hash(standard(&v14().standard, meta).as_bytes()) == digest;
     }
@@ -235,6 +247,7 @@ impl Packet {
             self.authoring_version,
             self.authoring_sha256.is_some(),
         ) {
+            (Contract::DocumentV3, Some(15), _) => Some(v15()),
             (Contract::DocumentV3, Some(14), _) => Some(v14()),
             (Contract::DocumentV3, Some(13), _) => Some(v13()),
             (Contract::DocumentV3, Some(12), _) => Some(v12()),
@@ -289,7 +302,7 @@ pub(super) fn policy(packet: &Packet) -> String {
         );
     }
     let frozen = packet.frozen_standard();
-    if let Some(12..=14) = packet.authoring_version {
+    if let Some(12..=15) = packet.authoring_version {
         let frozen = frozen.expect("versioned document review");
         return format!("{}\n{}\n", standard(&frozen.standard, &m), frozen.reviewer);
     }
@@ -540,6 +553,18 @@ mod tests {
         }
     }
 
+    #[test]
+    fn v15_keeps_the_original_premise_contract() {
+        assert!(v15().schema.parameters.to_string().contains("premise_ref"));
+        assert_eq!(
+            hash(v15().standard.as_bytes()),
+            "61d62eb32a9fe44acab89323ea493c6e7c701787f4eabb5fdb2a02b4c0ac9bd3"
+        );
+        assert_eq!(
+            hash(v15().reviewer.as_bytes()),
+            "1fa690e346de7ed8d06e456c6ab1052f87d0ce2bf2cbeae976b0f339406b9b0e"
+        );
+    }
     #[test]
     fn v14_keeps_its_calculation_name_contract() {
         assert_eq!(

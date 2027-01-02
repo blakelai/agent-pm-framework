@@ -97,7 +97,9 @@ impl Packet {
 
     fn basis(&self, unit: &Unit, a: &Assessment, ranges: &[[f64; 2]], applies: bool) -> Basis {
         let visible;
-        let claim = if self.authoring_version == Some(STANDARD_VERSION) && unit.text.contains('[') {
+        let claim = if matches!(self.authoring_version, Some(15 | STANDARD_VERSION))
+            && unit.text.contains('[')
+        {
             visible = visible_claim(&unit.text, |label| {
                 self.sources.iter().any(|s| s.path == label)
             });
@@ -131,7 +133,7 @@ impl Packet {
         // conclusion. It cannot supply a person-day calculation.
         if matches!(
             self.authoring_version,
-            Some(10 | 11 | 12 | 13 | 14 | STANDARD_VERSION)
+            Some(10 | 11 | 12 | 13 | 14 | 15 | STANDARD_VERSION)
         ) && !applies
             && !units::has_measure(&unit.text)
             && a.evidence.iter().any(|e| {
@@ -220,7 +222,7 @@ impl Packet {
     ) -> Result<Option<Value>> {
         if !matches!(
             self.authoring_version,
-            Some(9 | 10 | 11 | 12 | 13 | 14 | STANDARD_VERSION)
+            Some(9 | 10 | 11 | 12 | 13 | 14 | 15 | STANDARD_VERSION)
         ) {
             return self.historical_units(allocation, a);
         }
@@ -239,7 +241,7 @@ impl Packet {
         grants.retain(|id, _| a.applies_decisions.contains(id));
         if matches!(
             self.authoring_version,
-            Some(12 | 13 | 14 | STANDARD_VERSION)
+            Some(12 | 13 | 14 | 15 | STANDARD_VERSION)
         ) {
             self.check_jurisdiction(&grants)?;
             let meta = parse_note(&self.candidate)?.0;
@@ -254,7 +256,10 @@ impl Packet {
                 // The premise is not a second derivation. The generated
                 // row alone owns the result. Grants are checked above even
                 // though no authored quantity inherits that proof.
-                if matches!(self.authoring_version, Some(13 | 14 | STANDARD_VERSION)) {
+                if matches!(
+                    self.authoring_version,
+                    Some(13 | 14 | 15 | STANDARD_VERSION)
+                ) {
                     return Ok(None);
                 }
                 let mut result = proof.clone();
@@ -283,7 +288,7 @@ impl Packet {
         // A qualitative choice grounded in the settings is also revision-bound.
         if matches!(
             self.authoring_version,
-            Some(10 | 11 | 12 | 13 | 14 | STANDARD_VERSION)
+            Some(10 | 11 | 12 | 13 | 14 | 15 | STANDARD_VERSION)
         ) || matches!(basis, Basis::Allocation | Basis::Comparison)
             || a.evidence
                 .iter()
@@ -297,7 +302,7 @@ impl Packet {
             Basis::Allocation | Basis::Comparison
                 if matches!(
                     self.authoring_version,
-                    Some(12 | 13 | 14 | STANDARD_VERSION)
+                    Some(12 | 13 | 14 | 15 | STANDARD_VERSION)
                 ) =>
             {
                 anyhow::bail!(

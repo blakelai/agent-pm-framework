@@ -69,13 +69,16 @@ fn located(row: &Value) -> Result<()> {
 // A finding can contest the use of an input, not arithmetic. Require
 // exact passages on both sides. Semantic disagreement stays with the reviewer.
 fn check_objection(packet: &Packet, row: &Value) -> Result<()> {
-    if !matches!(packet.authoring_version, Some(13 | 14 | STANDARD_VERSION)) {
+    if !matches!(
+        packet.authoring_version,
+        Some(13 | 14 | 15 | STANDARD_VERSION)
+    ) {
         return Ok(());
     }
     let id = row["unit_id"].as_u64().context("Missing scope unit")? as usize;
     let m = parse_note(&packet.candidate)?.0;
     let reason = &row["reason"];
-    let current = packet.authoring_version == Some(STANDARD_VERSION);
+    let current = matches!(packet.authoring_version, Some(15 | STANDARD_VERSION));
     let binding = calculations::bindings(packet, &m)?;
     let anchor = binding.get(&id);
     let proof = if current {

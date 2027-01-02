@@ -307,14 +307,14 @@ impl Execution<'_> {
                             r.outcome == Some(grounding::ReviewOutcome::InvalidResponse)
                                 && r.response.is_some()
                         });
-                        let diagnostic=chain.last().and_then(|r|r.error.as_deref()).filter(|_|invalid).and_then(|e|{
+                        let diagnostics=chain.last().filter(|_|invalid).and_then(|r|r.support_diagnostics(w)).unwrap_or_else(||chain.last().and_then(|r|r.error.as_deref()).filter(|_|invalid).and_then(|e|{
                             if let Some((_,detail))=e.split_once("Allocation unit "){
                                 return Some(json!({"code":"allocation_proof","field":"units","reason":format!("Allocation unit {detail}"),"repair":"For demand cite its original interval. For derived capacity use a calculation slot with named role and periods. Cite People rows, Planning formula, Iterations, Project and the original scope or demand line. Confirm only current premises."}));
                             }
                             e.contains("Supported candidate unit").then(||json!({"code":"independent_support","field":"units","reason":e,"repair":"Read the original or select an eligible current claim for this unit."}))
-                        });
+                        }).into_iter().collect());
                         return Ok(Some(
-                            json!({"suggestions_only":chain.last().map(|r|r.located_suggestions()).unwrap_or_default(),"findings":diagnostic.into_iter().collect::<Vec<_>>(),"status":if invalid {"rejected"} else {"failed"},"outcome":"not_applied","code":"review_failed","reason":format!("{e:#}"),"target":path,"candidate_sha256":packet.candidate_sha256,"attempts":chain.len()}),
+                            json!({"suggestions_only":chain.last().map(|r|r.located_suggestions()).unwrap_or_default(),"findings":diagnostics,"status":if invalid {"rejected"} else {"failed"},"outcome":"not_applied","code":"review_failed","reason":format!("{e:#}"),"target":path,"candidate_sha256":packet.candidate_sha256,"attempts":chain.len()}),
                         ));
                     }
                 }

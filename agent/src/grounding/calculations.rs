@@ -557,7 +557,7 @@ pub(super) struct Anchor {
 /// Only verified slot locations create anchors. Background values never do.
 pub(super) fn bindings(packet: &Packet, m: &Value) -> Result<BTreeMap<usize, Anchor>> {
     let mut map = BTreeMap::new();
-    if packet.authoring_version != Some(STANDARD_VERSION) {
+    if !matches!(packet.authoring_version, Some(15 | STANDARD_VERSION)) {
         return Ok(map);
     }
     for (name, proof) in m["calculation_proofs"].as_object().into_iter().flatten() {
@@ -636,15 +636,37 @@ pub(super) fn complete(packet: &Packet, review: &mut Review) -> Result<()> {
                 .iter()
                 .find(|a| a.unit_id == id - 1)
                 .context("Missing calculation scope assessment")?;
-            ensure!(
-                a.classification == Classification::Supported
-                    && a.evidence.iter().any(|e| e.path == def["source"]
+            let current = packet.authoring_version == Some(STANDARD_VERSION);
+            let required = current
+                .then(|| eligibility::required_input(packet, &m, a.unit_id, def))
+                .flatten();
+            let supported = a.classification == Classification::Supported
+                && a.evidence.iter().any(|e| {
+                    if current {
+                        return required.as_ref().is_some_and(|(_, row)| {
+                            e.path == row.path
+                                && e.start_line <= row.start_line
+                                && row.end_line <= e.end_line
+                                && (e.path == PEOPLE
+                                    || eligibility::qualifies(packet, a.unit_id, e))
+                        });
+                    }
+                    e.path == def["source"]
                         && e.start_line.is_some_and(|n| n <= line)
                         && e.end_line.is_some_and(|n| n >= line)
                         && (packet.original_quote(e)
-                            || (matches!(packet.authoring_version, Some(14 | STANDARD_VERSION))
+                            || (matches!(packet.authoring_version, Some(14 | 15))
                                 && (e.path == PEOPLE
-                                    || crate::claims::eligible(packet, a.unit_id, e))))),
+                                    || crate::claims::eligible(packet, a.unit_id, e))))
+                });
+            if !supported
+                && packet.authoring_version == Some(STANDARD_VERSION)
+                && a.classification == Classification::Supported
+            {
+                return Err(eligibility::Fault::new(a, true, required).into());
+            }
+            ensure!(
+                supported,
                 "Unit {} must support calculation {} applicability with {} line {}",
                 id - 1,
                 def["name"],

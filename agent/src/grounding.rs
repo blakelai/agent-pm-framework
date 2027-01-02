@@ -3,6 +3,7 @@ mod allocation;
 pub(crate) mod calculations;
 pub(crate) use allocation::grant::AllocationPremise;
 mod document;
+mod eligibility;
 mod findings;
 pub mod package_forecast;
 mod protocol;
@@ -1926,11 +1927,21 @@ impl Packet {
         }
         if matches!(
             self.authoring_version,
-            Some(12 | 13 | 14 | STANDARD_VERSION)
+            Some(12 | 13 | 14 | 15 | STANDARD_VERSION)
         ) && meta.get("calculation_proofs").is_some()
         {
-            if self.authoring_version == Some(STANDARD_VERSION) {
-                packet["calculation_premises"] = json!(calculations::bindings(self, &meta)?);
+            if matches!(self.authoring_version, Some(15 | STANDARD_VERSION)) {
+                let bindings = calculations::bindings(self, &meta)?;
+                packet["calculation_premises"] = json!(bindings);
+                if self.authoring_version == Some(STANDARD_VERSION) {
+                    for (id, binding) in bindings {
+                        let def = &meta["calculation_proofs"][binding.calculation]["definition"];
+                        packet["calculation_premises"][id.to_string()]["required_input"] = json!(
+                            eligibility::required_input(self, &meta, id, def)
+                                .map(|(i, e)| json!({"source_id":i+1,"line":e.start_line}))
+                        );
+                    }
+                }
             }
             packet["verified_calculations"] = meta["calculation_proofs"].clone();
             packet["units"].as_array_mut().unwrap().retain(|u| {
@@ -1939,7 +1950,7 @@ impl Packet {
         } else if let Some(a) = self.allocation(&meta) {
             // Do not juxtapose a nominal all-period total with an
             // independently scoped, calendar-bound expression.
-            if self.authoring_version == Some(STANDARD_VERSION) {
+            if matches!(self.authoring_version, Some(15 | STANDARD_VERSION)) {
                 let mut background = a.data;
                 background.as_object_mut().unwrap().remove("calculation");
                 packet["planning_context"] = background;
@@ -1957,11 +1968,14 @@ impl Packet {
             source["source_id"] = json!(i + 1);
             if self.contract.document() {
                 let ranges = self.eligible_ranges(i, &meta);
-                if self.authoring_version == Some(STANDARD_VERSION) {
+                if matches!(self.authoring_version, Some(15 | STANDARD_VERSION)) {
                     let s = &self.sources[i];
                     let direct = crate::claims::primary(&s.path)
                         || self.extraction_ranges.contains_key(&s.path);
                     source["independent_ranges"] = if direct { json!(ranges) } else { json!([]) };
+                }
+                if self.authoring_version == Some(STANDARD_VERSION) {
+                    source["inherited_lines"] = eligibility::inherited(self, i, &ranges);
                 }
                 source["eligible_ranges"] = json!(ranges);
             }
@@ -2812,6 +2826,13 @@ fn normalize_evidence(
                         && packet.independent_quote(b, false),
                     "Overlapping citations must be nonblank and within verified decision scope"
                 );
+                if packet.authoring_version == Some(STANDARD_VERSION)
+                    && (a.start_line, a.end_line) != (b.start_line, b.end_line)
+                    && !packet.original_quote(a)
+                {
+                    // A contained inherited row may be the only qualified selection.
+                    continue;
+                }
                 if a.start_line >= b.start_line && a.end_line <= b.end_line {
                     remove.insert(i);
                 } else if b.start_line >= a.start_line && b.end_line <= a.end_line {
@@ -2900,6 +2921,8 @@ fn coalesce(packet: &Packet, review: &mut Review, metadata: &Value) {
                 let hi = left.end_line.max(right.end_line).unwrap();
                 // Never join distinct grants, even if their line sets intersect.
                 if source.requires_decision_span()
+                    || packet.authoring_version == Some(STANDARD_VERSION)
+                        && !packet.original_quote(left)
                     || pins.is_some_and(|p| !pinned(p, &source.path, &source.sha256, lo, hi))
                 {
                     j += 1;
@@ -2952,7 +2975,18 @@ fn check_review(packet: &Packet, mut value: Value, policy: Interpretation) -> Re
         Interpretation::RepairProbe | Interpretation::PriorRepair => Interpretation::Current,
         other => other,
     };
-    let result = check_decoded(packet, value, semantics, bad_roster, blanks);
+    let probe = (packet.authoring_version == Some(STANDARD_VERSION)
+        && bad_roster.is_empty()
+        && blanks.is_empty()
+        && outside.is_empty())
+    .then(|| value.clone());
+    let mut result = check_decoded(packet, value, semantics, bad_roster, blanks);
+    if let Some(view) = probe
+        && let Err(err) = &mut result
+        && let Some(fault) = err.downcast_mut::<eligibility::Fault>()
+    {
+        fault.diagnose(packet, view);
+    }
     // A temporary schema diagnosis and a legacy conflict both seek another
     // request. Never spend that allowance on an independently unpinned span.
     // Completed history verifies the first failure under its original rules.
@@ -2997,7 +3031,7 @@ fn check_decoded(
     let mut review: Review = serde_json::from_value(value)?;
     if matches!(
         packet.authoring_version,
-        Some(12 | 13 | 14 | STANDARD_VERSION)
+        Some(12 | 13 | 14 | 15 | STANDARD_VERSION)
     ) {
         review.assessments.extend(packet.retained.iter().cloned());
         if !packet.retained.is_empty() {
@@ -3030,7 +3064,7 @@ fn check_decoded(
     {
         if matches!(
             packet.authoring_version,
-            Some(5 | 6 | 7 | 8 | 9 | 10 | 11 | 12 | 13 | 14 | STANDARD_VERSION)
+            Some(5 | 6 | 7 | 8 | 9 | 10 | 11 | 12 | 13 | 14 | 15 | STANDARD_VERSION)
         ) {
             test_design::check_coverage(packet, &metadata, &review.assessments)?;
         } else if provisional {
@@ -3216,6 +3250,7 @@ fn check_decoded(
     let mut cites_decision = false;
     let bodies = packet.decision_bodies();
     let allocation = packet.allocation(&metadata);
+    let mut unsupported: Option<eligibility::Fault> = None;
     let mut planning_only = Vec::new();
     let mut empty_support = Vec::new();
     let mut marker_errors = Vec::new();
@@ -3339,7 +3374,7 @@ fn check_decoded(
                 // even if another unit also needs a corrected allocation proof.
                 let calculated = if matches!(
                     packet.authoring_version,
-                    Some(8 | 9 | 10 | 11 | 12 | 13 | 14 | STANDARD_VERSION)
+                    Some(8 | 9 | 10 | 11 | 12 | 13 | 14 | 15 | STANDARD_VERSION)
                 ) && !matches!(review.decision, Decision::Supported)
                 {
                     allocation
@@ -3368,9 +3403,10 @@ fn check_decoded(
                 }
                 let independent = assessment.evidence.iter().any(|e| {
                     let eligible = match packet.authoring_version {
-                        Some(5 | 6 | 7 | 8 | 9 | 10 | 11 | 12 | 13 | 14 | STANDARD_VERSION) => {
-                            crate::claims::eligible(packet, assessment.unit_id, e)
-                                || packet.original_quote(e)
+                        Some(
+                            5 | 6 | 7 | 8 | 9 | 10 | 11 | 12 | 13 | 14 | 15 | STANDARD_VERSION,
+                        ) => {
+                            eligibility::qualifies(packet, assessment.unit_id, e)
                                 || packet.authoring_version == Some(6)
                                     && e.path.starts_with("01_Sources/Extracted/")
                         }
@@ -3393,6 +3429,17 @@ fn check_decoded(
                     };
                     eligible && packet.independent_quote(e, false)
                 });
+                if packet.authoring_version == Some(STANDARD_VERSION)
+                    && !(calculated || marker_only || independent)
+                {
+                    let fault = eligibility::Fault::context(packet, assessment);
+                    if let Some(prior) = &mut unsupported {
+                        prior.include(fault);
+                    } else {
+                        unsupported = Some(fault);
+                    }
+                    continue;
+                }
                 ensure!(
                     scoped_packages(&metadata).is_none_or(|packages| packages.iter().any(|p| {
                         PACKAGE_FIELDS.iter().any(|k| {
@@ -3423,6 +3470,9 @@ fn check_decoded(
                 );
             }
         }
+    }
+    if let Some(fault) = unsupported {
+        return Err(fault.into());
     }
     ensure!(
         !(advisory || standalone) || independent || cites_decision,

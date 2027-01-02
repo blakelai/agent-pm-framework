@@ -102,7 +102,7 @@ impl WireFormat {
         }
         if matches!(
             packet.authoring_version,
-            Some(12 | 13 | 14 | STANDARD_VERSION)
+            Some(12 | 13 | 14 | 15 | STANDARD_VERSION)
         ) {
             findings::normalize_reasons(packet, value)?;
         } else {

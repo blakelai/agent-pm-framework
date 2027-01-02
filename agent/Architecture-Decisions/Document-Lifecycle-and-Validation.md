@@ -357,3 +357,15 @@ A compiled slot binds a single authored premise to one verified result. The pack
 Read and Chat's pm plan project session-local operand_ref values from current reads. A selection replays the native row calculation and binds all used input hashes and physical lines. No operand table or session handles enter Markdown. The compiled native definition is sufficient to recheck the result. A prior verified result can project its still-current operands, never promote its prose into a source. Reread after input drift.
 
 Compare selects one calendar capacity (single period or complete available horizon) and one full demand row. A labeled person-day interval line uses all intervals in order. The reviewer checks applicability, exclusions, overlap and scenario assumptions. A PERT row retains exact work scope and role. A whole PBI supplies its own expected effort, never an allocation to one AC. A single estimate yields equal low and high bounds. Do not mix roles or treat a missing quantity as zero. All balances are capacity minus demand in person-days. Selection grants neither resource approval nor scheduling authority.
+
+## Authoring Standard v16 — evidence visibility and review recovery
+
+Keep the v15 schema, substantive requirements and authorization boundaries. Freeze the v15 text and interpretation for receipt replay. New packets expose three different facts:
+
+* Author selections bound the possible quotations. The existing source and decision checks still restrict those intervals.
+* Qualification depends on the unit. Show independent originals, inherited lines with exclusions, and the selected input row for a compiled premise. A background record can explain context without proving an assertion. Eligible lines alone cannot establish semantic support.
+* Validate actual Reviewer selections. An exact inherited line survives a second, wider context citation in either order. Deduplicate identical coordinates. Never collapse a qualified claim into a wider unqualified quotation.
+
+A failed positive is invalid, not a negative verdict. Report affected units, selections, eligible lines and verified origin locators where available. Preserve independent suggestions without conferring authority. Structural and unknown rows still carry no evidence. The Reviewer can request a substantive revision or decision under the existing contract.
+
+Only a unique qualified row within one overbroad locator can use the existing single repair allowance. First check a diagnostic copy against the complete contract. Discard that copy even on success. Any other defect, ambiguous choice or missing proof prevents this retry. Recheck the unchanged packet and execution authority before requesting a fresh assessment. Retain the original response and repair marker. Only the full valid response can support a save.

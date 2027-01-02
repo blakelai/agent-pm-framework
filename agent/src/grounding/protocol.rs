@@ -17,7 +17,10 @@ impl std::fmt::Display for AssessmentFields {
 impl std::error::Error for AssessmentFields {}
 
 pub(crate) fn mechanical_repair(error: &anyhow::Error) -> bool {
-    error.is::<AssessmentFields>()
+    error
+        .downcast_ref::<eligibility::Fault>()
+        .is_some_and(eligibility::Fault::repairable)
+        || error.is::<AssessmentFields>()
         || matches!(
             error.downcast_ref::<Location>(),
             Some(Location::Lines {
@@ -360,7 +363,9 @@ impl ReviewTerminal {
         } else {
             "Use /continue once to retry this candidate (may incur cost) or /discard-pending (CLI --discard-pending) to re-plan."
         };
-        let detail = if let Some(location) = error.downcast_ref::<Location>() {
+        let detail = if let Some(fault) = error.downcast_ref::<eligibility::Fault>() {
+            format!(" ({fault})")
+        } else if let Some(location) = error.downcast_ref::<Location>() {
             format!(" ({location})")
         } else if let Some(json) = error.downcast_ref::<serde_json::Error>() {
             format!(" (line {}, column {})", json.line(), json.column())
@@ -484,6 +489,15 @@ impl Observation {
         {
             return Some(format!(
                 "coordinates-v1:{}",
+                hash(self.response.as_ref()?.to_string().as_bytes())
+            ));
+        }
+        if error
+            .downcast_ref::<eligibility::Fault>()
+            .is_some_and(eligibility::Fault::repairable)
+        {
+            return Some(format!(
+                "premise-locator-v1:{}",
                 hash(self.response.as_ref()?.to_string().as_bytes())
             ));
         }

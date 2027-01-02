@@ -540,7 +540,7 @@ pub struct Inherited {
     pub support: Vec<Value>,
 }
 impl Inherited {
-    fn covers(&self, e: &Support) -> bool {
+    pub(crate) fn covers(&self, e: &Support) -> bool {
         e.path == self.path
             && e.start_line.is_some_and(|n| n <= self.line)
             && e.end_line.is_some_and(|n| self.line <= n)
@@ -800,7 +800,20 @@ pub(crate) fn bind(w: &Workspace, p: &mut Packet) -> Result<()> {
 pub(crate) fn eligible(p: &Packet, unit: usize, e: &Support) -> bool {
     if !matches!(
         p.authoring_version,
-        Some(4 | 5 | 6 | 7 | 8 | 9 | 10 | 11 | 12 | 13 | 14 | crate::grounding::STANDARD_VERSION)
+        Some(
+            4 | 5
+                | 6
+                | 7
+                | 8
+                | 9
+                | 10
+                | 11
+                | 12
+                | 13
+                | 14
+                | 15
+                | crate::grounding::STANDARD_VERSION
+        )
     ) {
         return false;
     }
@@ -1058,6 +1071,26 @@ pub(crate) fn locate_stale(w: &Workspace, result: &Value, stale: &mut [Value]) {
     }
 }
 
+// Navigation only. Never mint a handle for bytes the caller has not read.
+pub(crate) fn original_ranges(row: &Value) -> Vec<Value> {
+    let Some(edges) = row["support"].as_array() else {
+        return vec![];
+    };
+    let mut ranges = Vec::new();
+    for e in roots(edges)
+        .filter(|e| matches!(e["kind"].as_str(), Some("source" | "extraction")) && original(e))
+    {
+        let range = json!({"path":e["path"],"sha256":e["sha256"],"start_line":e["start_line"],"end_line":e["end_line"]});
+        if !ranges.contains(&range) {
+            ranges.push(range);
+        }
+        if ranges.len() == 6 {
+            break;
+        }
+    }
+    ranges
+}
+
 pub(crate) fn read_claims(
     w: &Workspace,
     session: &str,
@@ -1080,6 +1113,10 @@ pub(crate) fn read_claims(
             if row["classification"] == "supported"
                 && let Some(line) = row["line"].as_u64()
             {
+                let ranges = original_ranges(row);
+                if !ranges.is_empty() {
+                    row["original_ranges"] = json!(ranges);
+                }
                 row["evidence_ref"] = json!(
                     Reference {
                         path: path.into(),
@@ -1097,7 +1134,12 @@ pub(crate) fn read_claims(
                 .retain(|k, _| {
                     matches!(
                         k.as_str(),
-                        "claim_id" | "revision" | "line" | "classification" | "evidence_ref"
+                        "claim_id"
+                            | "revision"
+                            | "line"
+                            | "classification"
+                            | "evidence_ref"
+                            | "original_ranges"
                     )
                 });
         }
