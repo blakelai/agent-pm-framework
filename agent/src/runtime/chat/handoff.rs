@@ -22,6 +22,24 @@ pub(super) struct Window {
 }
 
 impl State {
+    /// Resolve attribution once before dispatch. This is never an edit grant.
+    /// A base that has since gone stale can still identify the attempted
+    /// revision. Normal preparation and commit independently check freshness.
+    pub(super) fn attempted_path(&self, call: &Call) -> Option<String> {
+        if call.name != "write_draft" {
+            return None;
+        }
+        let args: Value = serde_json::from_str(&call.arguments).ok()?;
+        let target = args["target"].as_str()?;
+        if let Some(pin) = self.pins.get(target) {
+            return Some(pin.path.clone());
+        }
+        if target.contains('/') || target.ends_with(".md") {
+            return Some(target.to_owned());
+        }
+        let pin = self.pins.get(args["base_ref"].as_str()?)?;
+        (pin.document_id.as_deref() == Some(target)).then(|| pin.path.clone())
+    }
     pub(in crate::runtime) fn begin_observation(&mut self, start: usize, questions: &[Question]) {
         self.window = Window {
             start,
@@ -78,27 +96,10 @@ impl Session {
                 );
                 continue;
             }
-            let args: Value = serde_json::from_str(&call.arguments)?;
-            let Some(target) = args["target"].as_str().or(args["path"].as_str()) else {
+            // Only the recorded operation may identify a rejected target.
+            // Neither later pins nor a current catalog can reconstruct it.
+            let Some(path) = result["attempted_path"].as_str() else {
                 continue;
-            };
-            // An ID revision identifies its physical predecessor through
-            // the operation's own base pin. Do not look up a historic ID
-            // in today's catalog or attribute a mismatched base to it.
-
-            let path = if let Some(pin) = chat.pins.get(target) {
-                &pin.path
-            } else if target.contains('/') || target.ends_with(".md") {
-                target
-            } else {
-                let Some(base) = args["base_ref"].as_str().and_then(|key| chat.pins.get(key))
-                else {
-                    continue;
-                };
-                if base.document_id.as_deref() != Some(target) {
-                    continue;
-                }
-                &base.path
             };
             if active || rows.contains_key(path) {
                 let row = rows.entry(path.into()).or_insert_with(|| json!({}));

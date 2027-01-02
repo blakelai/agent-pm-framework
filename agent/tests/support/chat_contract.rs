@@ -5551,6 +5551,22 @@ async fn native_document_submission_uses_review_and_receipt() {
                     }
                     if form == "id" {
                         let moved = "04_Requirements/PRD-REASSIGNED.md";
+                        let reread = || async {
+                            output(
+                                json_chat(&w)
+                                    .args(["--session", &key, "--submit", &read(path)])
+                                    .output()
+                                    .await
+                                    .unwrap(),
+                            )
+                        };
+                        atomic_write(&w.path(moved).unwrap(), original.as_bytes()).unwrap();
+                        assert_eq!(reread().await["source_ref"], pin["source_ref"]);
+                        assert_eq!(summary(), h);
+                        std::fs::remove_file(w.path(moved).unwrap()).unwrap();
+                        assert_eq!(summary(), h);
+                        assert_eq!(reread().await["source_ref"], pin["source_ref"]);
+                        assert_eq!(summary(), h);
                         std::fs::rename(w.path(path).unwrap(), w.path(moved).unwrap()).unwrap();
                         assert_eq!(summary(), h);
                         std::fs::rename(w.path(moved).unwrap(), w.path(path).unwrap()).unwrap();

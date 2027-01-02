@@ -203,6 +203,7 @@ impl Runtime {
                                 && record.call_id == call.id
                                 && record.execution_id == call.execution_id
                         });
+                    let attempted_path = s.state().attempted_path(&call);
                     let mut execution = Execution {
                         rt: self,
                         s,
@@ -224,7 +225,7 @@ impl Runtime {
                         execution.invoke().await
                     };
                     let started = execution.started;
-                    let value = match result {
+                    let mut value = match result {
                         Ok(Some(value)) => value,
                         Ok(None) => {
                             self.save(s)?;
@@ -248,6 +249,11 @@ impl Runtime {
                             json!({"status":"rejected","findings":[{"code":"invalid_request","field":call.name,"reason":format!("{e:#}")}]})
                         }
                     };
+                    if !matches!(value["status"].as_str(), Some("saved" | "unchanged"))
+                        && let Some(path) = attempted_path
+                    {
+                        value["attempted_path"] = json!(path);
+                    }
                     if started {
                         if let Err(error) = self.store.finish_call_with_session(
                             &s.id,
