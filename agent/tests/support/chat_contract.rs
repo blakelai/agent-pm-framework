@@ -2617,6 +2617,11 @@ async fn ordinary_chat_conditional_plan_requires_pending_pins() {
             .find(|c| c["line"] == fixture_line(&w.read(brd).unwrap(), fact))
             .unwrap();
         assert!(fact_ref["evidence_ref"].is_string());
+        let origin = &fact_ref["original_ranges"][0];
+        assert_eq!(origin["path"], src);
+        assert_eq!(origin["start_line"], 1);
+        assert_eq!(origin["end_line"], 1);
+        assert!(origin.get("source_ref").is_none());
         assert!(
             rows.iter()
                 .filter(|c| c["classification"] == "unknown")
@@ -5293,12 +5298,24 @@ async fn native_document_submission_uses_review_and_receipt() {
 #[tokio::test]
 async fn generated_heading_is_only_context_even_without_pending_questions() {
     for protocol in [Protocol::Responses, Protocol::ChatCompletions] {
+        check_context_ranges(
+            protocol.clone(),
+            "Integer durations from 1 through 7 are valid.",
+            true,
+        )
+        .await;
+        check_context_ranges(protocol, "The rehearsal accepts whole days.", false).await;
+    }
+    async fn check_context_ranges(protocol: Protocol, fact: &str, numeric: bool) {
         let (_dir, w) = fixture();
-        let old = grounding_args(&w, "Integer durations from 1 through 7 are valid.");
+        let old = grounding_args(&w, fact);
         let src = old["citations"][0]["path"].as_str().unwrap();
+        if !numeric {
+            atomic_write(&w.path(src).unwrap(), fact.as_bytes()).unwrap();
+        }
         let parent = "04_Requirements/BRD-SOURCE.md";
         let child = "09_Operations/PLAN-CHILD.md";
-        let fact = "Integer durations from 1 through 7 are valid.";
+
         let content=note(json!({"id":"BRD-SOURCE","type":"brd","doc_status":"draft","language":w.language().unwrap(),"title":"Discussion"}),&format!("# Discussion\n\n{fact}\n\nOther durations unknown.\n\n{fact}")).unwrap();
         let mut units = assessment_values(&content, src, fact);
         units[2] =
@@ -5356,13 +5373,27 @@ async fn generated_heading_is_only_context_even_without_pending_questions() {
         let body = w.read(parent).unwrap();
         let heading = fixture_line(&body, "# Discussion");
         let child_content=note(json!({"id":"PLAN-CHILD","type":"delivery_plan","advisory_only":true,"doc_status":"draft","language":w.language().unwrap(),"title":"Details","parents":[parent]}),&format!("# Details\n\n{fact}")).unwrap();
-        for (a, b, pass) in [(0, 0, false), (4, 4, false), (2, 6, false), (0, 2, true)] {
+        for (a, b, pass) in [
+            (0, 0, false),
+            (4, 4, false),
+            (2, 4, false),
+            (2, 6, false),
+            (0, 2, true),
+        ] {
+            if numeric && (a, b) == (2, 4) {
+                continue;
+            }
             let mut units = assessment_values(&child_content, src, fact);
             units[1]["evidence"] =
                 json!([{"path":parent,"start_line":heading+a,"end_line":heading+b}]);
-            q.lock()
-                .unwrap()
-                .push_back(reviewer(json!([src, parent]), units));
+            // Only one interval has a unique eligible line plus context.
+            // Even then a repeated invalid assessment must not reach preview.
+            let attempts = if (a, b) == (2, 4) { 2 } else { 1 };
+            for _ in 0..attempts {
+                q.lock()
+                    .unwrap()
+                    .push_back(reviewer(json!([src, parent]), units.clone()));
+            }
             let outcome=submit(&id,"write_draft",json!({"target":child,"base_ref":null,"content":child_content,"citations":[{"source_ref":read["source_ref"],"start_line":heading,"end_line":heading+6},{"source_ref":r["source_ref"],"start_line":1,"end_line":1}]})).await;
             assert_eq!(
                 store.load::<Session>(&id).unwrap().draft_preview.is_some(),
@@ -5377,9 +5408,18 @@ async fn generated_heading_is_only_context_even_without_pending_questions() {
                 assert!(w.read(child).is_ok());
             } else {
                 assert!(w.read(child).is_err());
+                if numeric {
+                    continue;
+                }
+                assert_eq!(outcome["attempts"], attempts, "{outcome}");
+                assert_eq!(outcome["findings"][0]["unit_id"], 2, "{a}-{b}: {outcome}");
+                assert_eq!(
+                    outcome["findings"][0]["spans"][0]["inherited_lines"],
+                    json!([heading + 2, heading + 6])
+                );
             }
         }
-        assert_eq!(requests.lock().unwrap().len(), 5);
+        assert_eq!(requests.lock().unwrap().len(), if numeric { 5 } else { 7 });
         server.abort();
     }
 }
